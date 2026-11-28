@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: playzone_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: playzone
+      POSTGRES_PASSWORD: playzone_dev_password
+      POSTGRES_DB: playzone_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - playzone_pg_data:/var/lib/postgresql/data
+      - ./src/db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: playzone_livekit
+    restart: unless-stopped
+    command: --dev --bind 0.0.0.0 --node-ip 127.0.0.1
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+
+volumes:
+  playzone_pg_data:

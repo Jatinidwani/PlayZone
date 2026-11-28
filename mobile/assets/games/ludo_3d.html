@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PlayZone 3D Ludo</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #1A1025; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <script>
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x120D1D);
+
+    const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 17.5, 9.8);
+    camera.lookAt(0, 0, 0.25);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    // Rich Tabletop Lighting
+    scene.add(new THREE.AmbientLight(0xfff5e6, 0.75));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
+    keyLight.position.set(5, 18, 9);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.PointLight(0x7C3AED, 1.1, 30);
+    rimLight.position.set(-7, 6, -6);
+    scene.add(rimLight);
+
+    // Tabletop surface
+    const table = new THREE.Mesh(
+      new THREE.PlaneGeometry(40, 40),
+      new THREE.MeshStandardMaterial({ color: 0x1A132B, roughness: 0.85 })
+    );
+    table.rotation.x = -Math.PI / 2;
+    table.position.y = -0.45;
+    table.receiveShadow = true;
+    scene.add(table);
+
+    const board = new THREE.Group();
+    scene.add(board);
+
+    // 3D Wooden / Bronze Outer Frame (15x15 board = 15 units, frame = 16.2)
+    const frame = new THREE.Mesh(
+      new THREE.BoxGeometry(16.0, 0.7, 16.0),
+      new THREE.MeshStandardMaterial({ color: 0x8B4A24, roughness: 0.45, metalness: 0.15 })
+    );
+    frame.position.y = -0.2;
+    frame.castShadow = true;
+    frame.receiveShadow = true;
+    board.add(frame);
+
+    // Inner Board Base
+    const innerBase = new THREE.Mesh(
+      new THREE.BoxGeometry(15.0, 0.25, 15.0),
+      new THREE.MeshStandardMaterial({ color: 0xE8D8C3, roughness: 0.6 })
+    );
+    innerBase.position.y = 0.08;
+    innerBase.receiveShadow = true;
+    board.add(innerBase);
+
+    // Helper: 6x6 Colored Home Bases
+    function createHomeBase(x, z, outerColor, padColor) {
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(5.85, 0.26, 5.85),
+        new THREE.MeshStandardMaterial({ color: outerColor, roughness: 0.35 })
+      );
+      box.position.set(x, 0.14, z);
+      box.receiveShadow = true;
+      board.add(box);
+
+      const innerPad = new THREE.Mesh(
+        new THREE.BoxGeometry(3.8, 0.32, 3.8),
+        new THREE.MeshStandardMaterial({ color: padColor, roughness: 0.4 })
+      );
+      innerPad.position.set(x, 0.18, z);
+      innerPad.receiveShadow = true;
+      board.add(innerPad);
+
+      const offsets = [[-0.95, -0.95], [0.95, -0.95], [-0.95, 0.95], [0.95, 0.95]];
+      offsets.forEach(([ox, oz]) => {
+        const slot = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.45, 0.45, 0.08, 24),
+          new THREE.MeshStandardMaterial({ color: outerColor, roughness: 0.3 })
+        );
+        slot.position.set(x + ox, 0.34, z + oz);
+        board.add(slot);
+      });
+    }
+
+    createHomeBase(-4.5, -4.5, 0x16A34A, 0xBBF7D0); // Green (Top-Left)
+    createHomeBase(4.5, -4.5, 0xEAB308, 0xFEF08A);  // Yellow (Top-Right)
+    createHomeBase(-4.5, 4.5, 0xDC2626, 0xFECACA);  // Red (Bottom-Left)
+    createHomeBase(4.5, 4.5, 0x2563EB, 0xBFDBFE);   // Blue (Bottom-Right)
+
+    // 15x15 Grid Tiles for Cross Track
+    function tileColor(gx, gz) {
+      // Home stretch columns
+      if (gz === 7 && gx >= 1 && gx <= 5) return 0x22C55E; // Green stretch
+      if (gx === 7 && gz >= 1 && gz <= 5) return 0xFACC15; // Yellow stretch
+      if (gx === 7 && gz >= 9 && gz <= 13) return 0xEF4444; // Red stretch
+      if (gz === 7 && gx >= 9 && gx <= 13) return 0x3B82F6; // Blue stretch
+      // Start squares
+      if (gx === 1 && gz === 6) return 0x22C55E;
+      if (gx === 8 && gz === 1) return 0xFACC15;
+      if (gx === 6 && gz === 13) return 0xEF4444;
+      if (gx === 13 && gz === 8) return 0x3B82F6;
+      // Safe star squares
+      if ((gx === 2 && gz === 8) || (gx === 6 && gz === 2) || (gx === 12 && gz === 6) || (gx === 8 && gz === 12)) {
+        return 0xD97706;
+      }
+      return 0xF5EBDC;
+    }
+
+    const tileGeo = new THREE.BoxGeometry(0.92, 0.16, 0.92);
+    for (let gx = 0; gx < 15; gx++) {
+      for (let gz = 0; gz < 15; gz++) {
+        const inCorner = (gx < 6 && gz < 6) || (gx > 8 && gz < 6) || (gx < 6 && gz > 8) || (gx > 8 && gz > 8);
+        const inCenter = gx >= 6 && gx <= 8 && gz >= 6 && gz <= 8;
+        if (inCorner || inCenter) continue;
+
+        const t = new THREE.Mesh(
+          tileGeo,
+          new THREE.MeshStandardMaterial({ color: tileColor(gx, gz), roughness: 0.45 })
+        );
+        t.position.set(gx - 7, 0.2, gz - 7);
+        t.receiveShadow = true;
+        board.add(t);
+      }
+    }
+
+    // Center 3x3 Home Zone (4 colored triangles simulated with 4 sloped wedges + center crown)
+    function addHomeTriangle(x, z, color) {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(1.3, 0.24, 1.3),
+        new THREE.MeshStandardMaterial({ color, roughness: 0.3 })
+      );
+      m.position.set(x, 0.22, z);
+      board.add(m);
+    }
+    addHomeTriangle(-0.75, 0, 0x16A34A);
+    addHomeTriangle(0, -0.75, 0xEAB308);
+    addHomeTriangle(0, 0.75, 0xDC2626);
+    addHomeTriangle(0.75, 0, 0x2563EB);
+
+    // Outer 52-step Ludo path coordinates (gx, gz) -> (x, z)
+    const pathCoords = [
+      [6,13],[6,12],[6,11],[6,10],[6,9],
+      [5,8],[4,8],[3,8],[2,8],[1,8],[0,8],
+      [0,7],[0,6],
+      [1,6],[2,6],[3,6],[4,6],[5,6],
+      [6,5],[6,4],[6,3],[6,2],[6,1],[6,0],
+      [7,0],[8,0],
+      [8,1],[8,2],[8,3],[8,4],[8,5],
+      [9,6],[10,6],[11,6],[12,6],[13,6],[14,6],
+      [14,7],[14,8],
+      [13,8],[12,8],[11,8],[10,8],[9,8],
+      [8,9],[8,10],[8,11],[8,12],[8,13],[8,14],
+      [7,14],[6,14]
+    ];
+
+    // 3D Glossy Pawn Builder (Lathe-style stacked pawn)
+    function createPawn(color, x, z) {
+      const group = new THREE.Group();
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.18, metalness: 0.25 });
+
+      const baseDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.16, 24), mat);
+      baseDisk.position.y = 0.08;
+      baseDisk.castShadow = true;
+
+      const bodyCone = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.3, 0.62, 24), mat);
+      bodyCone.position.y = 0.45;
+      bodyCone.castShadow = true;
+
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.08, 24), mat);
+      collar.position.y = 0.76;
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 24, 24), mat);
+      head.position.y = 0.96;
+      head.castShadow = true;
+
+      group.add(baseDisk, bodyCone, collar, head);
+      group.position.set(x, 0.36, z);
+      board.add(group);
+      return group;
+    }
+
+    // Place pawns in their 4 bases
+    const redPawn = createPawn(0xEF4444, -5.45, 5.45);
+    createPawn(0xEF4444, -3.55, 5.45);
+    const bluePawn = createPawn(0x3B82F6, 3.55, 3.55);
+    const greenPawn = createPawn(0x22C55E, -5.45, -5.45);
+    const yellowPawn = createPawn(0xFACC15, 5.45, -5.45);
+
+    const redTarget = new THREE.Vector3(-5.45, 0.36, 5.45);
+    const blueTarget = new THREE.Vector3(3.55, 0.36, 3.55);
+
+    window.updateGameState = function (jsonStr) {
+      try {
+        const state = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        const p1 = state.p1Steps || 0;
+        const p2 = state.p2Steps || 0;
+        if (p1 > 0) {
+          const [gx, gz] = pathCoords[p1 % pathCoords.length];
+          redTarget.set(gx - 7, 0.3, gz - 7);
+        }
+        if (p2 > 0) {
+          const [gx, gz] = pathCoords[(p2 + 26) % pathCoords.length];
+          blueTarget.set(gx - 7, 0.3, gz - 7);
+        }
+      } catch (e) {}
+    };
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      redPawn.position.lerp(redTarget, 0.16);
+      bluePawn.position.lerp(blueTarget, 0.16);
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>

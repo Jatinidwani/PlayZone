@@ -1,0 +1,29 @@
+# Environment secrets
+.env
+.env.*
+backend/.env
+backend/.env.*
+
+# Node dependencies & logs
+node_modules/
+backend/node_modules/
+npm-debug.log*
+
+# Local uploads
+backend/uploads/
+
+# Flutter / Dart build artifacts
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.packages
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/ios/Pods/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
