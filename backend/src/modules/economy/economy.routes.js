@@ -228,6 +228,8 @@ router.post('/gifts/send', requireAuth, async (req, res) => {
       quantity,
       emoji: gift.emoji,
       charmGained: totalCharm,
+      receiverCharm: updatedReceiver.rows[0].charm,
+      receiverCoins: updatedReceiver.rows[0].coins,
       xpGained: totalXp,
       receiverLevel: levelInfo.level,
       leveledUp: levelInfo.leveledUp,

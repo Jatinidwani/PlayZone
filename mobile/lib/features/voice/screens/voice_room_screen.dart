@@ -84,6 +84,8 @@ class VoiceRoomScreen extends StatefulWidget {
 class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
   final _chatController = TextEditingController();
   lk.Room? _lkRoom;
+  lk.EventsListener<lk.RoomEvent>? _lkListener;
+  Set<String> _activeSpeakerIds = {};
   bool _isMicOn = false;
   bool _isSpeakerOn = true;
   bool _lkConnected = false;
@@ -101,6 +103,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
   StreamSubscription<Map<String, dynamic>>? _removedSub;
   StreamSubscription<Map<String, dynamic>>? _giftSub;
   StreamSubscription<Map<String, dynamic>>? _expSub;
+  StreamSubscription<Map<String, dynamic>>? _ownerChangedSub;
   Map<String, dynamic>? _activeGiftAnim;
 
   late String _roomTitle = widget.roomTitle;
@@ -123,7 +126,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
   late List<Map<String, dynamic>> _admins =
       List<Map<String, dynamic>>.from(widget.admins);
 
-  late final _SpeakerSeat _ownerSeat = _SpeakerSeat(
+  late _SpeakerSeat _ownerSeat = _SpeakerSeat(
     userId: widget.hostId ?? 'host',
     name: widget.hostName,
     initials: widget.hostName.length >= 2
@@ -144,6 +147,8 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
   final List<bool> _seatMuted = List<bool>.filled(11, false);
   final Map<String, String> _roomMembers = {};
   final Map<String, String> _memberAvatars = {};
+  List<Map<String, dynamic>> _recommendedRooms = [];
+  bool _loadingRecommended = false;
 
   bool get _isOwner {
     final myId = ApiClient.currentUser?.id;
@@ -158,6 +163,191 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
   }
 
   bool get _canManageRoom => _isOwner || _isAdmin;
+
+  bool get _isSeated {
+    if (_isOwner) return true;
+    final myId = ApiClient.currentUser?.id;
+    if (myId == null) return false;
+    return _seats.any((s) => s?.userId == myId);
+  }
+
+  Future<void> _enforceSeatMic() async {
+    if (!_isSeated && _isMicOn) {
+      if (mounted) setState(() => _isMicOn = false);
+      ActiveRoomManager.instance.isMicOn = false;
+      try {
+        await _lkRoom?.localParticipant?.setMicrophoneEnabled(false);
+      } catch (_) {}
+    }
+  }
+
+  void _applySpeakerState(bool speakerOn) {
+    final room = _lkRoom;
+    if (room == null) return;
+    for (final p in room.remoteParticipants.values) {
+      for (final pub in p.audioTrackPublications) {
+        final track = pub.track;
+        if (track is lk.RemoteAudioTrack) {
+          if (speakerOn) {
+            track.enable();
+          } else {
+            track.disable();
+          }
+        }
+      }
+    }
+  }
+
+  bool get _isOwnerAway {
+    if (!widget.isAdvance || _isOwner) return false;
+    if (_roomMembers.isEmpty) return false;
+    return !_roomMembers.containsKey(_ownerSeat.userId);
+  }
+
+  bool get _isRoomMicsLockedByAbsence {
+    if (!widget.isAdvance || _isOwner || _isAdmin) return false;
+    if (_roomMembers.isEmpty) return false;
+    if (_roomMembers.containsKey(_ownerSeat.userId)) return false;
+    final hasAdmin = _admins.any(
+      (a) => _roomMembers.containsKey((a['id'] ?? '').toString()),
+    );
+    return !hasAdmin;
+  }
+
+  Future<void> _loadRecommendedRoomsIfNeeded() async {
+    if (!_isRoomMicsLockedByAbsence || _loadingRecommended) return;
+    _loadingRecommended = true;
+    try {
+      final list = await ApiClient.getVoiceRooms(category: 'All');
+      final filtered = list
+          .where((r) => r['id']?.toString() != widget.roomId)
+          .take(3)
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _recommendedRooms = filtered;
+        _loadingRecommended = false;
+      });
+    } catch (_) {
+      _loadingRecommended = false;
+    }
+  }
+
+  Future<void> _joinRecommendedRoom(Map<String, dynamic> r) async {
+    final targetId = r['id']?.toString() ?? '';
+    if (targetId.isEmpty) return;
+    try {
+      String? pin;
+      if (r['isPrivate'] == true) {
+        final pinCtrl = TextEditingController();
+        pin = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: AppColors.surface,
+            title: const Text('Enter Room PIN'),
+            content: TextField(
+              controller: pinCtrl,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              decoration: const InputDecoration(hintText: '4-digit PIN'),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, pinCtrl.text.trim()),
+                child: const Text('Join'),
+              ),
+            ],
+          ),
+        );
+        if (pin == null || pin.isEmpty) return;
+      }
+
+      final joinData = await ApiClient.joinVoiceRoom(targetId, pin: pin);
+      if (!mounted) return;
+      await ActiveRoomManager.instance.exitActiveRoom();
+      if (!mounted) return;
+      final roomMap = joinData['room'] as Map<String, dynamic>? ?? {};
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => VoiceRoomScreen(
+            roomId: roomMap['id'] as String?,
+            roomCode: roomMap['roomCode'] as String?,
+            roomTitle: roomMap['title'] as String? ?? 'Voice Room',
+            category: roomMap['category'] as String? ?? 'Gaming',
+            isPrivate: roomMap['isPrivate'] == true,
+            isAdvance: roomMap['isAdvance'] == true,
+            coverUrl: roomMap['coverUrl'] as String? ?? '',
+            backgroundKey: roomMap['backgroundKey'] as String? ?? 'brief',
+            roomMode: roomMap['roomMode'] as String? ?? 'normal',
+            videoId: roomMap['videoId'] as String? ?? '',
+            region: roomMap['region'] as String? ?? 'India',
+            expToday: (roomMap['expToday'] as num?)?.toInt() ?? 0,
+            totalExp: (roomMap['totalExp'] as num?)?.toInt() ?? 0,
+            membersCount: (roomMap['membersCount'] as num?)?.toInt() ?? 0,
+            followersCount: (roomMap['followersCount'] as num?)?.toInt() ?? 0,
+            isMember: roomMap['isMember'] == true,
+            isFollowing: roomMap['isFollowing'] == true,
+            admins: ((roomMap['admins'] as List<dynamic>?) ?? const [])
+                .cast<Map<String, dynamic>>(),
+            announcement: roomMap['announcement'] as String? ??
+                'Welcome to the room! Be respectful and have fun.',
+            banTextChat: roomMap['banTextChat'] == true,
+            hostId: roomMap['hostId'] as String?,
+            hostName: roomMap['hostName'] as String? ?? 'Host',
+            hostAvatarUrl: roomMap['hostAvatarUrl'] as String?,
+            livekitUrl: joinData['livekitUrl'] as String?,
+            livekitToken: joinData['token'] as String?,
+            userRole: joinData['role'] as String? ?? 'member',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    }
+  }
+
+  Widget _buildOwnerAvatar({required double size}) {
+    final avatar = PZAvatar(
+      initials: _ownerSeat.initials,
+      avatarUrl: _ownerSeat.avatarUrl,
+      size: size,
+      isSpeaking: !_ownerSeat.isMuted &&
+          !_isOwnerAway &&
+          (_isOwner ? _isMicOn : _ownerSeat.isSpeaking),
+    );
+    if (!_isOwnerAway) return avatar;
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        avatar,
+        Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.black.withValues(alpha: 0.62),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            'Leave',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: size >= 60 ? 12.5 : 10,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.2,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   final List<(String, String)> _messages = [
     ('System', 'Joined voice room. Tap an empty seat to speak!'),
@@ -191,9 +381,9 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
       admins: List<Map<String, dynamic>>.from(_admins),
       announcement: _announcement,
       banTextChat: _banTextChat,
-      hostId: widget.hostId,
-      hostName: widget.hostName,
-      hostAvatarUrl: widget.hostAvatarUrl,
+      hostId: _ownerSeat.userId,
+      hostName: _ownerSeat.name,
+      hostAvatarUrl: _ownerSeat.avatarUrl,
       livekitUrl: widget.livekitUrl,
       livekitToken: widget.livekitToken,
       userRole: _isOwner ? 'owner' : (_isAdmin ? 'moderator' : widget.userRole),
@@ -300,12 +490,14 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
             }
           }
         });
+        _enforceSeatMic();
       });
 
       _membersSyncSub = SocketService.onRoomMembersSync.listen((data) {
         if (data['roomId'] != widget.roomId || !mounted) return;
         final list = data['members'] as List<dynamic>? ?? [];
         setState(() {
+          _roomMembers.clear();
           for (final item in list) {
             if (item is Map) {
               final uid = item['userId']?.toString() ?? '';
@@ -321,6 +513,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
             }
           }
         });
+        _loadRecommendedRoomsIfNeeded();
       });
 
       _memberJoinedSub = SocketService.onRoomMemberJoined.listen((data) {
@@ -336,6 +529,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
             _roomMembers[uid] = uname;
             if (av.isNotEmpty) _memberAvatars[uid] = av;
           });
+          _loadRecommendedRoomsIfNeeded();
         }
       });
 
@@ -349,6 +543,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
               if (_seats[i]?.userId == uid) _seats[i] = null;
             }
           });
+          _loadRecommendedRoomsIfNeeded();
         }
       });
 
@@ -435,16 +630,96 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
         if (!mounted) return;
         _triggerGiftOverlay(data);
       });
+
+      _ownerChangedSub = SocketService.onRoomOwnerChanged.listen((data) {
+        if (data['roomId'] != widget.roomId || !mounted) return;
+        final newId = data['newHostId']?.toString() ?? '';
+        final newName = data['newHostName'] as String? ?? 'Host';
+        final newAvatar = data['newHostAvatarUrl'] as String?;
+        if (newId.isEmpty) return;
+        final initials = newName.length >= 2
+            ? newName.substring(0, 2).toUpperCase()
+            : 'PZ';
+        setState(() {
+          for (var i = 0; i < _seats.length; i++) {
+            if (_seats[i]?.userId == newId) {
+              _seats[i] = null;
+            }
+          }
+          _ownerSeat = _SpeakerSeat(
+            userId: newId,
+            name: newName,
+            initials: initials,
+            role: 'Owner',
+            avatarUrl: (newAvatar != null && newAvatar.isNotEmpty)
+                ? newAvatar
+                : _memberAvatars[newId],
+            isSpeaking: _isRemoteSpeaking(newId),
+            isMuted: false,
+          );
+        });
+        ActiveRoomManager.instance.updateSession(_buildSessionSnapshot());
+      });
     }
 
-    if (widget.livekitUrl != null && widget.livekitToken != null) {
+    final mgr = ActiveRoomManager.instance;
+    if (mgr.lkRoom != null && mgr.activeRoom?.roomId == widget.roomId) {
+      final existingRoom = mgr.lkRoom!;
+      mgr.lkListener?.dispose();
+      final listener = existingRoom.createListener();
+      listener
+        ..on<lk.ActiveSpeakersChangedEvent>((event) {
+          _activeSpeakerIds = event.speakers.map((p) => p.identity).toSet();
+          _syncSpeakingStates();
+        })
+        ..on<lk.TrackMutedEvent>((_) => _syncSpeakingStates())
+        ..on<lk.TrackUnmutedEvent>((_) => _syncSpeakingStates())
+        ..on<lk.TrackSubscribedEvent>((event) {
+          if (!_isSpeakerOn && event.track is lk.RemoteAudioTrack) {
+            (event.track as lk.RemoteAudioTrack).disable();
+          }
+          _syncSpeakingStates();
+        });
+      mgr.lkListener = listener;
+      if (mounted) {
+        setState(() {
+          _lkRoom = existingRoom;
+          _lkListener = listener;
+          _lkConnected = true;
+          _isMicOn = mgr.isMicOn;
+          _isSpeakerOn = mgr.isSpeakerOn;
+        });
+      }
+      _applySpeakerState(mgr.isSpeakerOn);
+    } else if (widget.livekitUrl != null && widget.livekitToken != null) {
       try {
+        await mgr.disposeLiveKit();
         final room = lk.Room();
+        final listener = room.createListener();
+        listener
+          ..on<lk.ActiveSpeakersChangedEvent>((event) {
+            _activeSpeakerIds =
+                event.speakers.map((p) => p.identity).toSet();
+            _syncSpeakingStates();
+          })
+          ..on<lk.TrackMutedEvent>((_) => _syncSpeakingStates())
+          ..on<lk.TrackUnmutedEvent>((_) => _syncSpeakingStates())
+          ..on<lk.TrackSubscribedEvent>((event) {
+            if (!_isSpeakerOn && event.track is lk.RemoteAudioTrack) {
+              (event.track as lk.RemoteAudioTrack).disable();
+            }
+            _syncSpeakingStates();
+          });
         await room.connect(widget.livekitUrl!, widget.livekitToken!);
         await room.localParticipant?.setMicrophoneEnabled(false);
+        mgr.lkRoom = room;
+        mgr.lkListener = listener;
+        mgr.isMicOn = false;
+        mgr.isSpeakerOn = true;
         if (mounted) {
           setState(() {
             _lkRoom = room;
+            _lkListener = listener;
             _lkConnected = true;
           });
         }
@@ -452,6 +727,31 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
         // LiveKit optional fallback if running without audio hardware
       }
     }
+  }
+
+  bool _isRemoteSpeaking(String userId) {
+    if (userId.isEmpty) return false;
+    if (_activeSpeakerIds.contains(userId)) return true;
+    final p = _lkRoom?.remoteParticipants[userId];
+    return p?.isSpeaking == true;
+  }
+
+  void _syncSpeakingStates() {
+    if (!mounted) return;
+    setState(() {
+      final ownerSpeaking = _isRemoteSpeaking(_ownerSeat.userId);
+      if (_ownerSeat.isSpeaking != ownerSpeaking) {
+        _ownerSeat = _ownerSeat.copyWith(isSpeaking: ownerSpeaking);
+      }
+      for (var i = 0; i < _seats.length; i++) {
+        final seat = _seats[i];
+        if (seat == null) continue;
+        final speaking = _isRemoteSpeaking(seat.userId);
+        if (seat.isSpeaking != speaking) {
+          _seats[i] = seat.copyWith(isSpeaking: speaking);
+        }
+      }
+    });
   }
 
   void _showRoomLevelUpDialog(int newLevel) {
@@ -563,8 +863,12 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
     _removedSub?.cancel();
     _giftSub?.cancel();
     _expSub?.cancel();
-    _lkRoom?.disconnect();
-    _lkRoom?.dispose();
+    _ownerChangedSub?.cancel();
+    if (!ActiveRoomManager.instance.isMinimized) {
+      _lkListener?.dispose();
+      _lkRoom?.disconnect();
+      _lkRoom?.dispose();
+    }
     _chatController.dispose();
     super.dispose();
   }
@@ -588,8 +892,10 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
   }
 
   Future<void> _toggleMic() async {
+    if (!_isSeated) return;
     final next = !_isMicOn;
     setState(() => _isMicOn = next);
+    ActiveRoomManager.instance.isMicOn = next;
     try {
       await _lkRoom?.localParticipant?.setMicrophoneEnabled(next);
     } catch (_) {}
@@ -1013,7 +1319,10 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
   }
 
   void _toggleSpeaker() {
-    setState(() => _isSpeakerOn = !_isSpeakerOn);
+    final next = !_isSpeakerOn;
+    setState(() => _isSpeakerOn = next);
+    ActiveRoomManager.instance.isSpeakerOn = next;
+    _applySpeakerState(next);
   }
 
   void _minimizeRoom() {
@@ -2023,7 +2332,10 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
           if (friends == null && errorMsg == null) {
             ApiClient.getFriends().then((list) {
               if (!ctx.mounted) return;
-              setSheetState(() => friends = list);
+              final mutual = list
+                  .where((f) => f['friendshipStatus'] == 'accepted')
+                  .toList();
+              setSheetState(() => friends = mutual);
             }).catchError((e) {
               if (!ctx.mounted) return;
               setSheetState(
@@ -2666,7 +2978,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
                           ),
                         ),
                         child: Text(
-                          '${_roomMembers.isNotEmpty ? _roomMembers.length : occupiedCount}',
+                          '${_roomMembers.isNotEmpty ? _roomMembers.length : 1}',
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -2851,15 +3163,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                PZAvatar(
-                                  initials: _ownerSeat.initials,
-                                  avatarUrl: _ownerSeat.avatarUrl,
-                                  size: 44,
-                                  isSpeaking: !_ownerSeat.isMuted &&
-                                      (_isOwner
-                                          ? _isMicOn
-                                          : _ownerSeat.isSpeaking),
-                                ),
+                                _buildOwnerAvatar(size: 44),
                                 const SizedBox(height: 3),
                                 Text(
                                   _ownerSeat.name,
@@ -2999,6 +3303,13 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
                     ),
                   ),
                 ] else ...[
+                Stack(
+                  children: [
+                    IgnorePointer(
+                      ignoring: _isRoomMicsLockedByAbsence,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
                 // Locked Top Owner Seat
                 Padding(
                   padding: const EdgeInsets.only(top: 10, bottom: 18),
@@ -3015,13 +3326,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        PZAvatar(
-                          initials: _ownerSeat.initials,
-                          avatarUrl: _ownerSeat.avatarUrl,
-                          size: 64,
-                          isSpeaking: !_ownerSeat.isMuted &&
-                              (_isOwner ? _isMicOn : _ownerSeat.isSpeaking),
-                        ),
+                        _buildOwnerAvatar(size: 64),
                         const SizedBox(height: 8),
                         Text(
                           _ownerSeat.name,
@@ -3180,6 +3485,114 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
                     },
                   ),
                 ),
+                        ],
+                      ),
+                    ),
+                    if (_isRoomMicsLockedByAbsence)
+                      Positioned.fill(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 10),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 18,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Text(
+                                'The room owner and admin / Co-owner have exited from the room. Mics are temporarily unavailable.\nHere are some recommended rooms',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.45,
+                                ),
+                              ),
+                              if (_recommendedRooms.isNotEmpty) ...[
+                                const SizedBox(height: 18),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceEvenly,
+                                  children: _recommendedRooms.map((r) {
+                                    final title =
+                                        r['title'] as String? ?? 'Voice Room';
+                                    final hostName =
+                                        r['hostName'] as String? ?? 'Host';
+                                    final avatarUrl =
+                                        r['hostAvatarUrl'] as String?;
+                                    final initials = hostName.length >= 2
+                                        ? hostName
+                                            .substring(0, 2)
+                                            .toUpperCase()
+                                        : 'PZ';
+                                    final cat =
+                                        r['category'] as String? ?? 'Live';
+                                    return Expanded(
+                                      child: GestureDetector(
+                                        onTap: () => _joinRecommendedRoom(r),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Container(
+                                              padding: const EdgeInsets.all(2),
+                                              decoration: BoxDecoration(
+                                                shape: BoxShape.circle,
+                                                border: Border.all(
+                                                  color: Colors.white70,
+                                                  width: 1.5,
+                                                ),
+                                              ),
+                                              child: PZAvatar(
+                                                initials: initials,
+                                                avatarUrl: avatarUrl,
+                                                size: 56,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 6),
+                                            Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 4,
+                                              ),
+                                              child: Text(
+                                                title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              cat,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 10.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
                 ],
 
                 const SizedBox(height: 12),
@@ -3248,16 +3661,18 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
                             : AppColors.textMuted,
                         onTap: _toggleSpeaker,
                       ),
-                      const SizedBox(width: 6),
-                      _BottomIconButton(
-                        icon: _isMicOn
-                            ? Icons.mic_rounded
-                            : Icons.mic_off_rounded,
-                        color: _isMicOn
-                            ? AppColors.primary
-                            : AppColors.textSecondary,
-                        onTap: _toggleMic,
-                      ),
+                      if (_isSeated) ...[
+                        const SizedBox(width: 6),
+                        _BottomIconButton(
+                          icon: _isMicOn
+                              ? Icons.mic_rounded
+                              : Icons.mic_off_rounded,
+                          color: _isMicOn
+                              ? AppColors.primary
+                              : AppColors.textSecondary,
+                          onTap: _toggleMic,
+                        ),
+                      ],
                       const SizedBox(width: 8),
                       Expanded(
                         child: SizedBox(
@@ -3306,6 +3721,28 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
                         color: AppColors.warning,
                         onTap: () {
                           final myId = ApiClient.currentUser?.id;
+                          final seatedList = <GiftRecipient>[];
+                          final seenIds = <String>{};
+
+                          void addSeat(_SpeakerSeat? seat, String label) {
+                            if (seat == null || seat.userId.isEmpty) return;
+                            if (!seenIds.add(seat.userId)) return;
+                            seatedList.add(
+                              GiftRecipient(
+                                userId: seat.userId,
+                                name: seat.name,
+                                initials: seat.initials,
+                                avatarUrl: seat.avatarUrl,
+                                seatLabel: label,
+                              ),
+                            );
+                          }
+
+                          addSeat(_ownerSeat, '★');
+                          for (var i = 0; i < _seats.length; i++) {
+                            addSeat(_seats[i], '${i + 1}');
+                          }
+
                           final target = _seats.firstWhere(
                                 (s) => s != null && s.userId != myId,
                                 orElse: () => _ownerSeat,
@@ -3315,6 +3752,7 @@ class _VoiceRoomScreenState extends State<VoiceRoomScreen> {
                             context,
                             receiverId: target.userId,
                             receiverName: target.name,
+                            seatedUsers: seatedList,
                             roomId: widget.roomId,
                             onGiftSent: _triggerGiftOverlay,
                           );

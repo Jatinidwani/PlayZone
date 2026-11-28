@@ -24,12 +24,17 @@ class _FriendsScreenState extends State<FriendsScreen> {
   bool _isLoading = false;
   StreamSubscription<Map<String, dynamic>>? _chatSub;
   StreamSubscription<Map<String, dynamic>>? _statusSub;
+  Timer? _syncTimer;
 
   @override
   void initState() {
     super.initState();
     _loadFriends();
-    _chatSub = SocketService.onChatReceive.listen((_) => _loadFriends());
+    _chatSub = SocketService.onChatReceive.listen((_) => _loadFriends(silent: true));
+    _syncTimer = Timer.periodic(
+      const Duration(seconds: 6),
+      (_) => _loadFriends(silent: true),
+    );
     _statusSub = SocketService.onUserStatus.listen((event) {
       final userId = event['userId'];
       final isOnline = event['isOnline'] == true;
@@ -46,20 +51,21 @@ class _FriendsScreenState extends State<FriendsScreen> {
 
   @override
   void dispose() {
+    _syncTimer?.cancel();
     _chatSub?.cancel();
     _statusSub?.cancel();
     super.dispose();
   }
 
-  Future<void> _loadFriends() async {
+  Future<void> _loadFriends({bool silent = false}) async {
     if (ApiClient.currentUser == null) return;
-    setState(() => _isLoading = true);
+    if (!silent) setState(() => _isLoading = true);
     try {
       final friends = await ApiClient.getFriends();
       if (mounted) setState(() => _friends = friends);
     } catch (_) {
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted && !silent) setState(() => _isLoading = false);
     }
   }
 

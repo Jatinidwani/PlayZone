@@ -90,6 +90,9 @@ flutter:
     - assets/badges/level_9.png
     - assets/badges/level_10.png
     - assets/rooms/bg_night_penthouse.jpg
+    - assets/icons/charm_star.png
+    - assets/icons/charm_diamond.png
+    - assets/icons/charm_crown.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

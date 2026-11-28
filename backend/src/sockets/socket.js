@@ -32,6 +32,94 @@ function emitToUser(io, userId, event, payload) {
   }
 }
 
+async function handleTempRoomOwnerLeave(io, roomId, userId) {
+  try {
+    const roomRes = await pool.query(
+      'SELECT id, host_id, is_advance, video_id FROM voice_rooms WHERE id = $1',
+      [roomId]
+    );
+    if (roomRes.rows.length === 0) {
+      return { status: 'deleted', roomId };
+    }
+    const room = roomRes.rows[0];
+    if (room.host_id !== userId) {
+      return { status: 'not_owner', roomId };
+    }
+
+    if (room.video_id && room.video_id.trim() !== '') {
+      await pool.query("UPDATE voice_rooms SET video_id = '' WHERE id = $1", [roomId]);
+      if (io) {
+        io.to(`voice:${roomId}`).emit('room:settings_updated', {
+          roomId,
+          videoId: '',
+        });
+      }
+    }
+
+    if (room.is_advance) {
+      return { status: 'kept_permanent', roomId };
+    }
+
+    // Temporary room: find lowest-index occupied seat (Seat 1 -> Seat 2 -> ... -> Seat 8+)
+    const seatState = voiceRoomSeats.get(roomId);
+    let nextOwnerIndex = -1;
+    let nextOwner = null;
+    if (seatState) {
+      for (let i = 0; i < seatState.seats.length; i += 1) {
+        const s = seatState.seats[i];
+        if (s && s.userId && s.userId !== userId) {
+          nextOwnerIndex = i;
+          nextOwner = s;
+          break;
+        }
+      }
+    }
+
+    if (nextOwner) {
+      await pool.query('UPDATE voice_rooms SET host_id = $1 WHERE id = $2', [
+        nextOwner.userId,
+        roomId,
+      ]);
+      seatState.seats[nextOwnerIndex] = null;
+      if (io) {
+        io.to(`voice:${roomId}`).emit('room:seats_sync', {
+          roomId,
+          seats: seatState.seats,
+          closed: seatState.closed,
+          muted: seatState.muted,
+        });
+        io.to(`voice:${roomId}`).emit('room:owner_changed', {
+          roomId,
+          newHostId: nextOwner.userId,
+          newHostName: nextOwner.displayName || 'Player',
+          newHostAvatarUrl: nextOwner.avatarUrl || '',
+        });
+        io.to(`voice:${roomId}`).emit('room:message', {
+          roomId,
+          senderId: 'system',
+          senderName: 'system',
+          content: `${nextOwner.displayName || 'Player'} is now the room owner`,
+        });
+        io.emit('rooms:updated', { action: 'updated', roomId });
+      }
+      return { status: 'transferred', roomId, newHostId: nextOwner.userId };
+    }
+
+    // No other user is on any seat -> permanently delete temp room & expire ID
+    await pool.query('DELETE FROM voice_rooms WHERE id = $1', [roomId]);
+    voiceRoomMembers.delete(roomId);
+    voiceRoomSeats.delete(roomId);
+    if (io) {
+      io.to(`voice:${roomId}`).emit('room:removed', { roomId, action: 'closed' });
+      io.emit('rooms:updated', { action: 'deleted', roomId });
+    }
+    return { status: 'deleted', roomId };
+  } catch (err) {
+    console.error('handleTempRoomOwnerLeave error:', err);
+    return { status: 'error', roomId };
+  }
+}
+
 function setupSockets(io) {
   io.use((socket, next) => {
     const token = socket.handshake.auth?.token;
@@ -169,8 +257,8 @@ function setupSockets(io) {
         avatarUrl: socket.user.avatarUrl || '',
       });
 
-      // Send current room member list and seat state to the joining user
-      socket.emit('room:members_sync', {
+      // Send current room member list to everyone in the room for real-time user count
+      io.to(`voice:${roomId}`).emit('room:members_sync', {
         roomId,
         members: Array.from(voiceRoomMembers.get(roomId).values()),
       });
@@ -213,23 +301,13 @@ function setupSockets(io) {
         roomId,
         userId,
       });
-      pool
-        .query(
-          `UPDATE voice_rooms
-           SET video_id = ''
-           WHERE id = $1 AND host_id = $2 AND COALESCE(video_id, '') <> ''
-           RETURNING id`,
-          [roomId, userId]
-        )
-        .then((r) => {
-          if (r.rows.length > 0) {
-            io.to(`voice:${roomId}`).emit('room:settings_updated', {
-              roomId,
-              videoId: '',
-            });
-          }
-        })
-        .catch(() => {});
+      io.to(`voice:${roomId}`).emit('room:members_sync', {
+        roomId,
+        members: voiceRoomMembers.has(roomId)
+            ? Array.from(voiceRoomMembers.get(roomId).values())
+            : [],
+      });
+      handleTempRoomOwnerLeave(io, roomId, userId);
     });
 
     socket.on('room:message', async (data) => {
@@ -339,23 +417,13 @@ function setupSockets(io) {
           roomId: joinedRoomId,
           userId,
         });
-        pool
-          .query(
-            `UPDATE voice_rooms
-             SET video_id = ''
-             WHERE id = $1 AND host_id = $2 AND COALESCE(video_id, '') <> ''
-             RETURNING id`,
-            [joinedRoomId, userId]
-          )
-          .then((r) => {
-            if (r.rows.length > 0) {
-              io.to(`voice:${joinedRoomId}`).emit('room:settings_updated', {
-                roomId: joinedRoomId,
-                videoId: '',
-              });
-            }
-          })
-          .catch(() => {});
+        io.to(`voice:${joinedRoomId}`).emit('room:members_sync', {
+          roomId: joinedRoomId,
+          members: voiceRoomMembers.has(joinedRoomId)
+              ? Array.from(voiceRoomMembers.get(joinedRoomId).values())
+              : [],
+        });
+        handleTempRoomOwnerLeave(io, joinedRoomId, userId);
       }
       const sockets = onlineUsers.get(userId);
       if (sockets) {
@@ -369,4 +437,4 @@ function setupSockets(io) {
   });
 }
 
-module.exports = { setupSockets, isUserOnline, emitToUser };
+module.exports = { setupSockets, isUserOnline, emitToUser, handleTempRoomOwnerLeave };

@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/services/api_client.dart';
+import '../../../core/services/socket_service.dart';
 import '../../../core/widgets/pz_avatar.dart';
+import '../../../core/widgets/pz_charm_badge.dart';
 import '../../../core/widgets/pz_luxury_title.dart';
 import '../../social/screens/friends_screen.dart';
 import '../../social/screens/private_chat_screen.dart';
@@ -75,6 +79,7 @@ class _ProfileViewScreenState extends State<ProfileViewScreen> {
   late bool _loadingProfile = !widget.isOwnProfile;
   int _momentsCount = 0;
   int _visitorCount = 0;
+  StreamSubscription<Map<String, dynamic>>? _giftSub;
 
   static const _inkPrimary = Color(0xFF0F172A);
   static const _inkSecondary = Color(0xFF64748B);
@@ -91,9 +96,47 @@ class _ProfileViewScreenState extends State<ProfileViewScreen> {
         ApiClient.recordProfileVisit(visitTarget);
       }
     } else {
+      _loadOwnFreshProfile();
       _loadVisitorCount();
     }
     _loadMomentsCount();
+    _giftSub = SocketService.onGiftReceived.listen((event) {
+      final targetId = widget.isOwnProfile
+          ? ApiClient.currentUser?.id
+          : (_targetUuid ?? widget.targetUserId);
+      if (targetId == null || event['receiverId'] != targetId) return;
+      if (!mounted) return;
+      final gained = (event['charmGained'] as num?)?.toInt() ?? 0;
+      final newCharm =
+          (event['receiverCharm'] as num?)?.toInt() ?? (_charm + gained);
+      final newLevel = (event['receiverLevel'] as num?)?.toInt();
+      setState(() {
+        _charm = newCharm;
+        if (newLevel != null) _level = newLevel;
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _giftSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadOwnFreshProfile() async {
+    await ApiClient.refreshMe();
+    final me = ApiClient.currentUser;
+    if (!mounted || me == null) return;
+    setState(() {
+      _name = me.displayName;
+      _avatarUrl = me.avatarUrl;
+      _level = me.level;
+      _charm = me.charm;
+      _squadName = me.squadName;
+      if (me.signature.trim().isNotEmpty) {
+        _signature = me.signature;
+      }
+    });
   }
 
   Future<void> _loadVisitorCount() async {
@@ -312,11 +355,7 @@ class _ProfileViewScreenState extends State<ProfileViewScreen> {
                                           label: 'Lv.$_level',
                                           color: _accentIndigo,
                                         ),
-                                        _LightMetaPill(
-                                          icon: Icons.diamond_outlined,
-                                          label: '$_charm',
-                                          color: const Color(0xFF0EA5E9),
-                                        ),
+                                        PZCharmBadge(charm: _charm),
                                         _LightMetaPill(
                                           icon: Icons.shield_outlined,
                                           label: _squadName,

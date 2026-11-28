@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/services/active_room_manager.dart';
 import '../../../core/services/api_client.dart';
+import '../../../core/services/socket_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/pz_avatar.dart';
@@ -24,13 +27,16 @@ class _VoiceRoomListScreenState extends State<VoiceRoomListScreen> {
   final PageController _categoryPageController = PageController();
   final TextEditingController _roomUidController = TextEditingController();
   int _bannerIndex = 0;
-  String _selectedCategory = 'Recents';
+  String _selectedCategory = 'All';
   bool _isLoading = false;
   bool _showRoomSearch = false;
   List<_VoiceRoomItem> _rooms = [];
   Map<String, dynamic>? _myAdvanceRoom;
+  StreamSubscription<Map<String, dynamic>>? _roomsSub;
+  Timer? _roomsSyncTimer;
 
   static const _categories = [
+    'All',
     'Recents',
     'Friends',
     'PK',
@@ -64,23 +70,30 @@ class _VoiceRoomListScreenState extends State<VoiceRoomListScreen> {
   void initState() {
     super.initState();
     _loadRooms();
+    _roomsSub = SocketService.onRoomsUpdated.listen((_) {
+      _loadRooms(silent: true);
+    });
+    _roomsSyncTimer = Timer.periodic(
+      const Duration(seconds: 6),
+      (_) => _loadRooms(silent: true),
+    );
   }
 
   @override
   void dispose() {
+    _roomsSyncTimer?.cancel();
+    _roomsSub?.cancel();
     _bannerController.dispose();
     _categoryPageController.dispose();
     _roomUidController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadRooms() async {
+  Future<void> _loadRooms({bool silent = false}) async {
     if (ApiClient.currentUser == null) return;
-    setState(() => _isLoading = true);
+    if (!silent) setState(() => _isLoading = true);
     try {
-      final apiCategory =
-          _selectedCategory == 'Recents' ? 'All' : _selectedCategory;
-      final list = await ApiClient.getVoiceRooms(category: apiCategory);
+      final list = await ApiClient.getVoiceRooms(category: 'All');
       final adv = await ApiClient.getMyAdvanceRoom();
       if (!mounted) return;
       setState(() {
@@ -99,6 +112,7 @@ class _VoiceRoomListScreenState extends State<VoiceRoomListScreen> {
             hostAvatarUrl: r['hostAvatarUrl'] as String?,
             category: r['category'] as String? ?? 'Gaming',
             tagLabel: r['category'] as String? ?? 'Gaming',
+            roomMode: r['roomMode'] as String? ?? 'normal',
             isPrivate: r['isPrivate'] == true,
             isAdvance: r['isAdvance'] == true,
           );
@@ -108,6 +122,24 @@ class _VoiceRoomListScreenState extends State<VoiceRoomListScreen> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  List<_VoiceRoomItem> _roomsForCategory(String cat) {
+    if (cat == 'All' || cat == 'Recents') return _rooms;
+    final lower = cat.toLowerCase();
+    if (lower == 'games' || lower == 'game' || lower == 'gaming') {
+      return _rooms.where((r) {
+        final c = r.category.toLowerCase();
+        return c == 'game' || c == 'games' || c == 'gaming';
+      }).toList();
+    }
+    if (lower == 'video') {
+      return _rooms
+          .where((r) =>
+              r.category.toLowerCase() == 'video' || r.roomMode == 'video')
+          .toList();
+    }
+    return _rooms.where((r) => r.category.toLowerCase() == lower).toList();
   }
 
   Future<void> _joinByRoomCode() async {
@@ -948,7 +980,6 @@ class _VoiceRoomListScreenState extends State<VoiceRoomListScreen> {
                                 duration: const Duration(milliseconds: 220),
                                 curve: Curves.easeOut,
                               );
-                              _loadRooms();
                             },
                             behavior: HitTestBehavior.opaque,
                             child: Column(
@@ -993,9 +1024,10 @@ class _VoiceRoomListScreenState extends State<VoiceRoomListScreen> {
                           setState(() {
                             _selectedCategory = _categories[pageIndex];
                           });
-                          _loadRooms();
                         },
-                        itemBuilder: (context, _) {
+                        itemBuilder: (context, pageIndex) {
+                          final pageRooms =
+                              _roomsForCategory(_categories[pageIndex]);
                           if (_isLoading && _rooms.isEmpty) {
                             return const Center(
                               child: CircularProgressIndicator(
@@ -1003,7 +1035,7 @@ class _VoiceRoomListScreenState extends State<VoiceRoomListScreen> {
                               ),
                             );
                           }
-                          if (_rooms.isEmpty) {
+                          if (pageRooms.isEmpty) {
                             return const Center(
                               child: Text(
                                 'No rooms available',
@@ -1019,13 +1051,13 @@ class _VoiceRoomListScreenState extends State<VoiceRoomListScreen> {
                             onRefresh: _loadRooms,
                             child: ListView.separated(
                               padding: const EdgeInsets.only(bottom: 16),
-                              itemCount: _rooms.length,
+                              itemCount: pageRooms.length,
                               separatorBuilder: (_, _) => Divider(
                                 height: 1,
                                 color: _cardBorder.withValues(alpha: 0.7),
                               ),
                               itemBuilder: (context, index) {
-                                final room = _rooms[index];
+                                final room = pageRooms[index];
                                 return GestureDetector(
                                   onTap: () => _openRoom(room),
                                   behavior: HitTestBehavior.opaque,
@@ -1142,6 +1174,7 @@ class _VoiceRoomItem {
     this.hostAvatarUrl,
     required this.category,
     required this.tagLabel,
+    this.roomMode = 'normal',
     required this.isPrivate,
     this.isAdvance = false,
   });
@@ -1155,6 +1188,7 @@ class _VoiceRoomItem {
   final String? hostAvatarUrl;
   final String category;
   final String tagLabel;
+  final String roomMode;
   final bool isPrivate;
   final bool isAdvance;
 }

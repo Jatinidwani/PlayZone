@@ -52,6 +52,10 @@ class SocketService {
       StreamController<Map<String, dynamic>>.broadcast();
   static final _giftReceivedCtrl =
       StreamController<Map<String, dynamic>>.broadcast();
+  static final _roomsUpdatedCtrl =
+      StreamController<Map<String, dynamic>>.broadcast();
+  static final _roomOwnerChangedCtrl =
+      StreamController<Map<String, dynamic>>.broadcast();
 
   static Stream<Map<String, dynamic>> get onChatReceive =>
       _chatReceiveCtrl.stream;
@@ -95,6 +99,12 @@ class SocketService {
       _gameReactionCtrl.stream;
   static Stream<Map<String, dynamic>> get onGiftReceived =>
       _giftReceivedCtrl.stream;
+  static Stream<Map<String, dynamic>> get onRoomsUpdated =>
+      _roomsUpdatedCtrl.stream;
+  static Stream<Map<String, dynamic>> get onRoomOwnerChanged =>
+      _roomOwnerChangedCtrl.stream;
+
+  static bool get isConnected => _socket?.connected == true;
 
   static void connect() {
     final token = ApiClient.token;
@@ -105,7 +115,7 @@ class SocketService {
     _socket = io.io(
       ApiClient.baseUrl,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          .setTransports(['websocket', 'polling'])
           .setAuth({'token': token})
           .enableAutoConnect()
           .build(),
@@ -233,7 +243,35 @@ class SocketService {
 
     _socket!.on('gift:received', (data) {
       if (data is Map) {
-        _giftReceivedCtrl.add(Map<String, dynamic>.from(data));
+        final map = Map<String, dynamic>.from(data);
+        final me = ApiClient.currentUser;
+        if (me != null && map['receiverId'] == me.id) {
+          final gained = (map['charmGained'] as num?)?.toInt() ?? 0;
+          final newCharm = (map['receiverCharm'] as num?)?.toInt() ??
+              (me.charm + gained);
+          final newCoins = (map['receiverCoins'] as num?)?.toInt();
+          final newLevel = (map['receiverLevel'] as num?)?.toInt();
+          ApiClient.currentUser = me.copyWithStats(
+            charm: newCharm,
+            coins: newCoins,
+            level: newLevel,
+          );
+        }
+        _giftReceivedCtrl.add(map);
+      }
+    });
+
+    _socket!.on('rooms:updated', (data) {
+      if (data is Map) {
+        _roomsUpdatedCtrl.add(Map<String, dynamic>.from(data));
+      } else {
+        _roomsUpdatedCtrl.add(const {'action': 'refresh'});
+      }
+    });
+
+    _socket!.on('room:owner_changed', (data) {
+      if (data is Map) {
+        _roomOwnerChangedCtrl.add(Map<String, dynamic>.from(data));
       }
     });
   }

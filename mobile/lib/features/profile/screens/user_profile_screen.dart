@@ -23,7 +23,24 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
   @override
   void initState() {
     super.initState();
+    ApiClient.userRevision.addListener(_onUserChanged);
+    _refreshProfile();
     _loadVisitorCount();
+  }
+
+  @override
+  void dispose() {
+    ApiClient.userRevision.removeListener(_onUserChanged);
+    super.dispose();
+  }
+
+  void _onUserChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _refreshProfile() async {
+    await ApiClient.refreshMe();
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadVisitorCount() async {
@@ -61,9 +78,9 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     }
   }
 
-  void _openProfileView() {
+  Future<void> _openProfileView() async {
     final user = ApiClient.currentUser;
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ProfileViewScreen(
           displayName: _displayName,
@@ -94,6 +111,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
         ),
       ),
     );
+    if (mounted) setState(() {});
   }
 
   void _showComingSoon(String title) {

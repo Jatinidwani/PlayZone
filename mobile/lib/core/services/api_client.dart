@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -78,6 +79,29 @@ class UserSession {
     );
   }
 
+  UserSession copyWithStats({int? coins, int? charm, int? level}) {
+    return UserSession(
+      id: id,
+      publicId: publicId,
+      email: email,
+      displayName: displayName,
+      avatarId: avatarId,
+      avatarUrl: avatarUrl,
+      signature: signature,
+      gender: gender,
+      birthday: birthday,
+      xp: xp,
+      level: level ?? this.level,
+      coins: coins ?? this.coins,
+      charm: charm ?? this.charm,
+      squadName: squadName,
+      allowFriendRequests: allowFriendRequests,
+      friendsOnlyInvites: friendsOnlyInvites,
+      showOnlineStatus: showOnlineStatus,
+      titles: titles,
+    );
+  }
+
   factory UserSession.fromJson(Map<String, dynamic> json) {
     final rawTitles = (json['titles'] as List<dynamic>?) ?? const [];
     return UserSession(
@@ -116,7 +140,13 @@ class ApiClient {
 
   static String? _token;
   static String? get token => _token;
-  static UserSession? currentUser;
+  static final ValueNotifier<int> userRevision = ValueNotifier<int>(0);
+  static UserSession? _currentUser;
+  static UserSession? get currentUser => _currentUser;
+  static set currentUser(UserSession? user) {
+    _currentUser = user;
+    userRevision.value++;
+  }
 
   static Map<String, String> get _headers => {
         'Content-Type': 'application/json',
@@ -133,7 +163,7 @@ class ApiClient {
     try {
       final response = await http
           .get(Uri.parse('$baseUrl/api/users/me'), headers: _headers)
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -292,6 +322,19 @@ class ApiClient {
     }
 
     currentUser = UserSession.fromJson(data['user'] as Map<String, dynamic>);
+  }
+
+  static Future<void> refreshMe() async {
+    if (_token == null || _token!.isEmpty) return;
+    try {
+      final response = await http
+          .get(Uri.parse('$baseUrl/api/users/me'), headers: _headers)
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        currentUser = UserSession.fromJson(data['user'] as Map<String, dynamic>);
+      }
+    } catch (_) {}
   }
 
   static Future<void> logout() async {
@@ -1070,6 +1113,24 @@ class ApiClient {
     if (response.statusCode != 200) {
       throw Exception(data['error'] ?? 'Failed to clear visitors');
     }
+  }
+
+  static Future<Map<String, dynamic>> sendPrivateMessage({
+    required String friendId,
+    required String content,
+  }) async {
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/api/chat/${Uri.encodeComponent(friendId)}'),
+          headers: _headers,
+          body: jsonEncode({'content': content}),
+        )
+        .timeout(const Duration(seconds: 12));
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode != 201) {
+      throw Exception(data['error'] ?? 'Failed to send message');
+    }
+    return data['message'] as Map<String, dynamic>;
   }
 
   // Chat Settings

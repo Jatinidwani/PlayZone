@@ -1,3 +1,4 @@
+import 'package:livekit_client/livekit_client.dart' as lk;
 import 'package:material_ui/material_ui.dart';
 
 import 'api_client.dart';
@@ -76,6 +77,11 @@ class ActiveRoomManager extends ChangeNotifier {
   ActiveRoomSession? _activeRoom;
   bool _isMinimized = false;
 
+  lk.Room? lkRoom;
+  lk.EventsListener<lk.RoomEvent>? lkListener;
+  bool isMicOn = false;
+  bool isSpeakerOn = true;
+
   ActiveRoomSession? get activeRoom => _activeRoom;
   bool get isMinimized => _isMinimized && _activeRoom != null;
 
@@ -108,9 +114,25 @@ class ActiveRoomManager extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> disposeLiveKit() async {
+    try {
+      await lkRoom?.localParticipant?.setMicrophoneEnabled(false);
+    } catch (_) {}
+    lkListener?.dispose();
+    lkListener = null;
+    try {
+      await lkRoom?.disconnect();
+      await lkRoom?.dispose();
+    } catch (_) {}
+    lkRoom = null;
+    isMicOn = false;
+    isSpeakerOn = true;
+  }
+
   Future<void> exitActiveRoom() async {
     final room = _activeRoom;
     clear();
+    await disposeLiveKit();
     if (room?.roomId != null) {
       SocketService.leaveVoiceRoomSocket(room!.roomId!);
       if (room.isOwner) {

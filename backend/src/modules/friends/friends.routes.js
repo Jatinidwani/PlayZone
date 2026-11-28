@@ -5,6 +5,15 @@ const { isUserOnline, emitToUser } = require('../../sockets/socket');
 
 const router = express.Router();
 
+let msgVisReady = false;
+async function ensureMessageVisibilityColumn() {
+  if (msgVisReady) return;
+  await pool.query(
+    'ALTER TABLE messages ADD COLUMN IF NOT EXISTS visible_to_user_id UUID REFERENCES users(id) ON DELETE CASCADE'
+  );
+  msgVisReady = true;
+}
+
 // GET /api/friends/search?q=...
 router.get('/search', requireAuth, async (req, res) => {
   try {
@@ -107,19 +116,63 @@ router.post('/request', requireAuth, async (req, res) => {
       [req.user.id, targetUserId]
     );
 
-    const notifRes = await pool.query(
-      `INSERT INTO notifications (user_id, type, title, body, reference_id)
-       VALUES ($1, 'friend_request', $2, 'Tap to view friend requests', $3)
-       RETURNING *`,
-      [
-        targetUserId,
-        `${req.user.displayName} sent you a friend request`,
-        created.rows[0].id,
-      ]
-    );
+    await ensureMessageVisibilityColumn();
+
+    const [msgForUser1Res, msgForUser2Res, notifRes] = await Promise.all([
+      pool.query(
+        `INSERT INTO messages (sender_id, receiver_id, content, visible_to_user_id)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, sender_id, receiver_id, content, is_read, created_at`,
+        [
+          targetUserId,
+          req.user.id,
+          'Hi thank you for adding me as friend',
+          req.user.id,
+        ]
+      ),
+      pool.query(
+        `INSERT INTO messages (sender_id, receiver_id, content, visible_to_user_id)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, sender_id, receiver_id, content, is_read, created_at`,
+        [
+          req.user.id,
+          targetUserId,
+          'Would you be my friend',
+          targetUserId,
+        ]
+      ),
+      pool.query(
+        `INSERT INTO notifications (user_id, type, title, body, reference_id)
+         VALUES ($1, 'friend_request', $2, 'Tap to view friend requests', $3)
+         RETURNING *`,
+        [
+          targetUserId,
+          `${req.user.displayName} sent you a friend request`,
+          created.rows[0].id,
+        ]
+      ),
+    ]);
 
     const io = req.app.get('io');
     if (io) {
+      const m1 = msgForUser1Res.rows[0];
+      const m2 = msgForUser2Res.rows[0];
+      emitToUser(io, req.user.id, 'chat:receive', {
+        id: m1.id,
+        senderId: m1.sender_id,
+        receiverId: m1.receiver_id,
+        content: m1.content,
+        isRead: m1.is_read,
+        createdAt: m1.created_at,
+      });
+      emitToUser(io, targetUserId, 'chat:receive', {
+        id: m2.id,
+        senderId: m2.sender_id,
+        receiverId: m2.receiver_id,
+        content: m2.content,
+        isRead: m2.is_read,
+        createdAt: m2.created_at,
+      });
       emitToUser(io, targetUserId, 'notification:new', notifRes.rows[0]);
     }
 
@@ -191,15 +244,49 @@ router.post('/respond', requireAuth, async (req, res) => {
     }
 
     const requesterId = updated.rows[0].requester_id;
-    const notifRes = await pool.query(
-      `INSERT INTO notifications (user_id, type, title, body)
-       VALUES ($1, 'friend_accepted', $2, 'You are now friends on PlayZone!')
-       RETURNING *`,
-      [requesterId, `${req.user.displayName} accepted your friend request`]
-    );
+    await ensureMessageVisibilityColumn();
+
+    const [msgForRequesterRes, msgForAccepterRes, notifRes] = await Promise.all([
+      pool.query(
+        `INSERT INTO messages (sender_id, receiver_id, content, visible_to_user_id)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, sender_id, receiver_id, content, is_read, created_at`,
+        [req.user.id, requesterId, 'Hi we are now friends', requesterId]
+      ),
+      pool.query(
+        `INSERT INTO messages (sender_id, receiver_id, content, visible_to_user_id)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, sender_id, receiver_id, content, is_read, created_at`,
+        [requesterId, req.user.id, 'You are now friends! Say hi 👋', req.user.id]
+      ),
+      pool.query(
+        `INSERT INTO notifications (user_id, type, title, body)
+         VALUES ($1, 'friend_accepted', $2, 'You are now friends on PlayZone!')
+         RETURNING *`,
+        [requesterId, `${req.user.displayName} accepted your friend request`]
+      ),
+    ]);
 
     const io = req.app.get('io');
     if (io) {
+      const m1 = msgForRequesterRes.rows[0];
+      const m2 = msgForAccepterRes.rows[0];
+      emitToUser(io, requesterId, 'chat:receive', {
+        id: m1.id,
+        senderId: m1.sender_id,
+        receiverId: m1.receiver_id,
+        content: m1.content,
+        isRead: m1.is_read,
+        createdAt: m1.created_at,
+      });
+      emitToUser(io, req.user.id, 'chat:receive', {
+        id: m2.id,
+        senderId: m2.sender_id,
+        receiverId: m2.receiver_id,
+        content: m2.content,
+        isRead: m2.is_read,
+        createdAt: m2.created_at,
+      });
       emitToUser(io, requesterId, 'notification:new', notifRes.rows[0]);
     }
 
@@ -210,38 +297,61 @@ router.post('/respond', requireAuth, async (req, res) => {
   }
 });
 
-// GET /api/friends
+// GET /api/friends — returns mutual friends, pending requests, AND all active message conversations
 router.get('/', requireAuth, async (req, res) => {
   try {
+    await ensureMessageVisibilityColumn();
     const friendsRes = await pool.query(
       `SELECT u.id, u.public_id, u.display_name, u.avatar_url, u.level, u.show_online_status,
-              (SELECT m.content FROM messages m
-               WHERE (m.sender_id = $1 AND m.receiver_id = u.id)
-                  OR (m.sender_id = u.id AND m.receiver_id = $1)
-               ORDER BY m.created_at DESC LIMIT 1) AS last_message,
+              f.id AS request_id, f.status AS raw_status, f.requester_id,
+              lm.content AS last_message,
+              lm.created_at AS last_msg_at,
               (SELECT COUNT(*)::int FROM messages m
-               WHERE m.sender_id = u.id AND m.receiver_id = $1 AND m.is_read = FALSE) AS unread_count
-       FROM friendships f
-       JOIN users u ON u.id = CASE
-         WHEN f.requester_id = $1 THEN f.addressee_id
-         ELSE f.requester_id
-       END
-       WHERE (f.requester_id = $1 OR f.addressee_id = $1)
-         AND f.status = 'accepted'
-       ORDER BY u.display_name ASC`,
+               WHERE m.sender_id = u.id AND m.receiver_id = $1 AND m.is_read = FALSE
+                 AND (m.visible_to_user_id IS NULL OR m.visible_to_user_id = $1)) AS unread_count
+       FROM users u
+       LEFT JOIN friendships f
+         ON ((f.requester_id = $1 AND f.addressee_id = u.id)
+          OR (f.requester_id = u.id AND f.addressee_id = $1))
+       LEFT JOIN LATERAL (
+         SELECT m.content, m.created_at
+         FROM messages m
+         WHERE ((m.sender_id = $1 AND m.receiver_id = u.id)
+             OR (m.sender_id = u.id AND m.receiver_id = $1))
+           AND (m.visible_to_user_id IS NULL OR m.visible_to_user_id = $1)
+         ORDER BY m.created_at DESC
+         LIMIT 1
+       ) lm ON TRUE
+       WHERE u.id <> $1
+         AND (
+           f.status IN ('accepted', 'pending')
+           OR lm.content IS NOT NULL
+         )
+       ORDER BY lm.created_at DESC NULLS LAST, u.display_name ASC`,
       [req.user.id]
     );
 
-    const friends = friendsRes.rows.map((row) => ({
-      id: row.id,
-      publicId: row.public_id,
-      displayName: row.display_name,
-      avatarUrl: row.avatar_url || '',
-      level: row.level,
-      isOnline: row.show_online_status ? isUserOnline(row.id) : false,
-      lastMessage: row.last_message || 'Say hi to your new friend!',
-      unreadCount: row.unread_count || 0,
-    }));
+    const friends = friendsRes.rows.map((row) => {
+      let friendshipStatus = 'none';
+      if (row.raw_status === 'accepted') {
+        friendshipStatus = 'accepted';
+      } else if (row.raw_status === 'pending') {
+        friendshipStatus =
+          row.requester_id === req.user.id ? 'pending_sent' : 'pending_received';
+      }
+      return {
+        id: row.id,
+        publicId: row.public_id,
+        displayName: row.display_name,
+        avatarUrl: row.avatar_url || '',
+        level: row.level,
+        isOnline: row.show_online_status ? isUserOnline(row.id) : false,
+        friendshipStatus,
+        requestId: row.request_id,
+        lastMessage: row.last_message || 'Say hi to your new friend!',
+        unreadCount: row.unread_count || 0,
+      };
+    });
 
     return res.status(200).json({ friends });
   } catch (error) {

@@ -5,7 +5,7 @@ const bcrypt = require('bcryptjs');
 const { AccessToken, RoomServiceClient } = require('livekit-server-sdk');
 const { pool } = require('../../config/db');
 const { requireAuth } = require('../../middleware/auth');
-const { emitToUser } = require('../../sockets/socket');
+const { emitToUser, handleTempRoomOwnerLeave } = require('../../sockets/socket');
 
 const router = express.Router();
 
@@ -83,14 +83,21 @@ router.get('/', requireAuth, async (req, res) => {
     const params = [];
     let where = 'WHERE r.is_active = TRUE';
 
-    if (category && category !== 'All') {
-      params.push(category);
-      where += ` AND r.category = $${params.length}`;
+    if (category && category !== 'All' && category !== 'Recents') {
+      const lower = category.toLowerCase();
+      if (lower === 'games' || lower === 'game' || lower === 'gaming') {
+        where += ` AND LOWER(r.category) IN ('game', 'games', 'gaming')`;
+      } else if (lower === 'video') {
+        where += ` AND (LOWER(r.category) = 'video' OR r.room_mode = 'video')`;
+      } else {
+        params.push(category);
+        where += ` AND LOWER(r.category) = LOWER($${params.length})`;
+      }
     }
 
     const result = await pool.query(
       `SELECT r.id, r.room_code, r.title, r.category, r.announcement, r.ban_text_chat, r.is_advance,
-              r.host_id, r.is_private, r.created_at,
+              r.room_mode, r.host_id, r.is_private, r.created_at,
               u.display_name AS host_name, u.username AS host_username, u.avatar_url AS host_avatar_url
        FROM voice_rooms r
        JOIN users u ON u.id = r.host_id
@@ -105,6 +112,7 @@ router.get('/', requireAuth, async (req, res) => {
       roomCode: r.room_code,
       title: r.title,
       category: r.category,
+      roomMode: r.room_mode || 'normal',
       announcement: r.announcement,
       banTextChat: r.ban_text_chat,
       isAdvance: r.is_advance === true,
@@ -149,18 +157,23 @@ router.post('/', requireAuth, async (req, res) => {
     );
 
     const r = created.rows[0];
-    return res.status(201).json({
-      room: {
-        id: r.id,
-        roomCode: r.room_code,
-        title: r.title,
-        category: r.category,
-        hostId: r.host_id,
-        hostName: req.user.displayName,
-        isPrivate: r.is_private,
-        createdAt: r.created_at,
-      },
-    });
+    const roomPayload = {
+      id: r.id,
+      roomCode: r.room_code,
+      title: r.title,
+      category: r.category,
+      hostId: r.host_id,
+      hostName: req.user.displayName,
+      isPrivate: r.is_private,
+      createdAt: r.created_at,
+    };
+
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('rooms:updated', { action: 'created', room: roomPayload });
+    }
+
+    return res.status(201).json({ room: roomPayload });
   } catch (error) {
     console.error('Create room error:', error);
     return res.status(500).json({ error: 'Failed to create voice room' });
@@ -503,6 +516,7 @@ router.patch('/:id', requireAuth, async (req, res) => {
     const io = req.app.get('io');
     if (io) {
       io.to(`voice:${roomId}`).emit('room:settings_updated', payload);
+      io.emit('rooms:updated', { action: 'updated', roomId });
     }
 
     return res.status(200).json({ room: payload });
@@ -1049,39 +1063,23 @@ router.get('/user/:userId/advance', requireAuth, async (req, res) => {
   }
 });
 
-// DELETE /api/rooms/:id — permanently delete temporary room (Advance Rooms are kept permanently)
+// DELETE /api/rooms/:id — close temp room if empty, or transfer ownership to lowest-seat user
 router.delete('/:id', requireAuth, async (req, res) => {
   try {
     const roomId = req.params.id;
-    const roomRes = await pool.query(
-      'SELECT id, host_id, is_advance FROM voice_rooms WHERE id = $1',
-      [roomId]
-    );
-    if (roomRes.rows.length === 0) {
-      return res.status(200).json({ status: 'deleted' });
-    }
-    if (roomRes.rows[0].host_id !== req.user.id) {
-      return res.status(403).json({ error: 'Only the room owner can close this room' });
-    }
-    if (roomRes.rows[0].is_advance) {
-      return res.status(200).json({ status: 'kept_permanent', roomId });
-    }
-
-    await pool.query('DELETE FROM voice_rooms WHERE id = $1', [roomId]);
-
-    try {
-      const roomService = getRoomService();
-      await roomService.deleteRoom(`playzone_${roomId}`);
-    } catch (_) {
-      // Ignore if LiveKit room already closed
-    }
-
     const io = req.app.get('io');
-    if (io) {
-      io.to(`voice:${roomId}`).emit('room:removed', { roomId, action: 'closed' });
+    const result = await handleTempRoomOwnerLeave(io, roomId, req.user.id);
+
+    if (result.status === 'deleted') {
+      try {
+        const roomService = getRoomService();
+        await roomService.deleteRoom(`playzone_${roomId}`);
+      } catch (_) {
+        // Ignore if LiveKit room already closed
+      }
     }
 
-    return res.status(200).json({ status: 'deleted', roomId });
+    return res.status(200).json(result);
   } catch (error) {
     console.error('Delete room error:', error);
     return res.status(500).json({ error: 'Failed to close voice room' });

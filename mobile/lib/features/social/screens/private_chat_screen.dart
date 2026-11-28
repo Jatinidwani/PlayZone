@@ -43,14 +43,22 @@ class _PrivateChatScreenState extends State<PrivateChatScreen> {
   final List<_ChatMsg> _messages = [];
   StreamSubscription<Map<String, dynamic>>? _chatSub;
   StreamSubscription<Map<String, dynamic>>? _chatErrSub;
+  Timer? _syncTimer;
 
   late String? _friendAvatarUrl = widget.friendAvatarUrl;
+  String _friendshipStatus = 'accepted';
+  String? _requestId;
+  bool _acceptingFriend = false;
 
   @override
   void initState() {
     super.initState();
     _loadHistory();
     _loadPeerMeta();
+    _syncTimer = Timer.periodic(
+      const Duration(seconds: 4),
+      (_) => _loadHistory(silent: true),
+    );
     _chatSub = SocketService.onChatReceive.listen((data) {
       final myId = ApiClient.currentUser?.id;
       final senderId = data['senderId'];
@@ -58,12 +66,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen> {
       if ((senderId == widget.friendId && receiverId == myId) ||
           (senderId == myId && receiverId == widget.friendId)) {
         if (!mounted) return;
+        final msgId = data['id']?.toString() ?? '';
+        if (msgId.isNotEmpty && _messages.any((m) => m.id == msgId)) return;
         setState(() {
           _messages.add(
             _ChatMsg(
               data['content'] as String? ?? '',
               senderId == myId,
               _formatMsgTime(data['createdAt'] as String?),
+              id: msgId,
             ),
           );
         });
@@ -83,6 +94,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen> {
 
   @override
   void dispose() {
+    _syncTimer?.cancel();
     _chatSub?.cancel();
     _chatErrSub?.cancel();
     _messageController.dispose();
@@ -92,23 +104,51 @@ class _PrivateChatScreenState extends State<PrivateChatScreen> {
 
   Future<void> _loadPeerMeta() async {
     if (widget.friendId == null || ApiClient.currentUser == null) return;
-    if (_friendAvatarUrl != null && _friendAvatarUrl!.isNotEmpty) return;
     try {
       final data = await ApiClient.fetchChatSettings(widget.friendId!);
       final peer = data['peer'] as Map<String, dynamic>? ?? {};
       final av = peer['avatarUrl'] as String?;
-      if (mounted && av != null && av.isNotEmpty) {
-        setState(() => _friendAvatarUrl = av);
-      }
+      if (!mounted) return;
+      setState(() {
+        if (av != null && av.isNotEmpty) _friendAvatarUrl = av;
+        _friendshipStatus =
+            data['friendshipStatus'] as String? ?? _friendshipStatus;
+        _requestId = data['requestId']?.toString();
+      });
     } catch (_) {}
   }
 
-  Future<void> _loadHistory() async {
+  Future<void> _acceptFriendRequest() async {
+    final reqId = _requestId;
+    if (reqId == null || reqId.isEmpty || _acceptingFriend) return;
+    setState(() => _acceptingFriend = true);
+    try {
+      await ApiClient.respondFriendRequest(
+        requestId: reqId,
+        action: 'accept',
+      );
+      if (!mounted) return;
+      setState(() {
+        _friendshipStatus = 'accepted';
+        _acceptingFriend = false;
+      });
+      _loadHistory(silent: false);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _acceptingFriend = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
+    }
+  }
+
+  Future<void> _loadHistory({bool silent = false}) async {
     if (widget.friendId == null || ApiClient.currentUser == null) return;
     try {
       final history = await ApiClient.getChatHistory(widget.friendId!);
       final myId = ApiClient.currentUser!.id;
       if (!mounted) return;
+      if (silent && history.length == _messages.length) return;
       setState(() {
         _messages
           ..clear()
@@ -118,11 +158,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen> {
                 m['content'] as String? ?? '',
                 m['senderId'] == myId,
                 _formatMsgTime(m['createdAt'] as String?),
+                id: m['id']?.toString() ?? '',
               ),
             ),
           );
       });
-      _scrollToBottom();
+      if (!silent) _scrollToBottom();
     } catch (_) {}
   }
 
@@ -386,13 +427,38 @@ class _PrivateChatScreenState extends State<PrivateChatScreen> {
     );
   }
 
-  void _send() {
+  Future<void> _send() async {
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
     _messageController.clear();
 
     if (widget.friendId != null && ApiClient.currentUser != null) {
-      SocketService.sendMessage(receiverId: widget.friendId!, content: text);
+      try {
+        final msg = await ApiClient.sendPrivateMessage(
+          friendId: widget.friendId!,
+          content: text,
+        );
+        if (!mounted) return;
+        final msgId = msg['id']?.toString() ?? '';
+        if (msgId.isEmpty || !_messages.any((m) => m.id == msgId)) {
+          setState(() {
+            _messages.add(
+              _ChatMsg(
+                msg['content'] as String? ?? text,
+                true,
+                _formatMsgTime(msg['createdAt'] as String?),
+                id: msgId,
+              ),
+            );
+          });
+          _scrollToBottom();
+        }
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+        );
+      }
     } else {
       setState(() {
         _messages.add(_ChatMsg(text, true, _formatMsgTime(null)));
@@ -507,6 +573,60 @@ class _PrivateChatScreenState extends State<PrivateChatScreen> {
       body: SafeArea(
         child: Column(
           children: [
+            if (_friendshipStatus == 'pending_received' && _requestId != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                decoration: const BoxDecoration(
+                  color: Color(0xFFEEF2FF),
+                  border: Border(bottom: BorderSide(color: _border)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.person_add_alt_1_rounded,
+                      color: _accentIndigo,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${widget.friendName} added you as a friend',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _inkPrimary,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed:
+                          _acceptingFriend ? null : _acceptFriendRequest,
+                      style: TextButton.styleFrom(
+                        backgroundColor: _accentIndigo,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                      ),
+                      child: Text(
+                        _acceptingFriend ? '...' : 'Add Back',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             Expanded(
               child: ListView.separated(
                 controller: _scrollController,
@@ -676,8 +796,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen> {
 }
 
 class _ChatMsg {
-  const _ChatMsg(this.text, this.isMe, this.time);
+  const _ChatMsg(this.text, this.isMe, this.time, {this.id = ''});
 
+  final String id;
   final String text;
   final bool isMe;
   final String time;
