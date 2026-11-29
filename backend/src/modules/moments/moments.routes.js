@@ -15,8 +15,18 @@ async function ensureMomentsTables() {
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       content TEXT NOT NULL DEFAULT '',
       image_url TEXT NOT NULL DEFAULT '',
+      media_type TEXT NOT NULL DEFAULT 'image',
+      music_title TEXT NOT NULL DEFAULT '',
+      music_artist TEXT NOT NULL DEFAULT '',
+      music_url TEXT NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+  `);
+  await pool.query(`
+    ALTER TABLE moments ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'image';
+    ALTER TABLE moments ADD COLUMN IF NOT EXISTS music_title TEXT NOT NULL DEFAULT '';
+    ALTER TABLE moments ADD COLUMN IF NOT EXISTS music_artist TEXT NOT NULL DEFAULT '';
+    ALTER TABLE moments ADD COLUMN IF NOT EXISTS music_url TEXT NOT NULL DEFAULT '';
   `);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS moment_likes (
@@ -53,7 +63,8 @@ async function resolveTargetUserId(rawUserId) {
 
 async function fetchMomentWithDetails(momentId, viewerId) {
   const res = await pool.query(
-    `SELECT m.id, m.user_id, m.content, m.image_url, m.created_at,
+    `SELECT m.id, m.user_id, m.content, m.image_url, m.media_type,
+            m.music_title, m.music_artist, m.music_url, m.created_at,
             u.display_name AS author_name,
             u.public_id AS author_public_id,
             u.avatar_id AS author_avatar_id,
@@ -89,6 +100,10 @@ async function fetchMomentWithDetails(momentId, viewerId) {
     authorAvatarUrl: row.author_avatar_url || '',
     content: row.content || '',
     imageUrl: row.image_url || '',
+    mediaType: row.media_type || 'image',
+    musicTitle: row.music_title || '',
+    musicArtist: row.music_artist || '',
+    musicUrl: row.music_url || '',
     createdAt: row.created_at,
     likeCount: row.like_count || 0,
     likedByMe: Boolean(row.liked_by_me),
@@ -115,7 +130,8 @@ router.get('/user/:userId', requireAuth, async (req, res) => {
     }
 
     const momentsRes = await pool.query(
-      `SELECT m.id, m.user_id, m.content, m.image_url, m.created_at,
+      `SELECT m.id, m.user_id, m.content, m.image_url, m.media_type,
+              m.music_title, m.music_artist, m.music_url, m.created_at,
               u.display_name AS author_name,
               u.public_id AS author_public_id,
               u.avatar_id AS author_avatar_id,
@@ -169,6 +185,10 @@ router.get('/user/:userId', requireAuth, async (req, res) => {
       authorAvatarUrl: row.author_avatar_url || '',
       content: row.content || '',
       imageUrl: row.image_url || '',
+      mediaType: row.media_type || 'image',
+      musicTitle: row.music_title || '',
+      musicArtist: row.music_artist || '',
+      musicUrl: row.music_url || '',
       createdAt: row.created_at,
       likeCount: row.like_count || 0,
       likedByMe: Boolean(row.liked_by_me),
@@ -183,28 +203,122 @@ router.get('/user/:userId', requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/moments — create a new moment (text and/or base64 image)
+// GET /api/moments/youtube-search?q=... — search YouTube tracks or resolve a YouTube link
+router.get('/youtube-search', requireAuth, async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (!q) {
+      return res.status(200).json({ results: [] });
+    }
+
+    const ytIdMatch = q.match(
+      /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|embed\/))([A-Za-z0-9_-]{11})/
+    );
+    if (ytIdMatch || /^[A-Za-z0-9_-]{11}$/.test(q)) {
+      const videoId = ytIdMatch ? ytIdMatch[1] : q;
+      const oembedRes = await fetch(
+        `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`
+      );
+      if (oembedRes.ok) {
+        const info = await oembedRes.json();
+        return res.status(200).json({
+          results: [
+            {
+              videoId,
+              title: info.title || 'YouTube Track',
+              channel: info.author_name || 'YouTube',
+              thumbnailUrl:
+                info.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+              url: `https://www.youtube.com/watch?v=${videoId}`,
+            },
+          ],
+        });
+      }
+    }
+
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+    const htmlRes = await fetch(searchUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+    const html = await htmlRes.text();
+    const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
+    const results = [];
+    if (match) {
+      const data = JSON.parse(match[1]);
+      const sections =
+        data?.contents?.twoColumnSearchResultsRenderer?.primaryContents
+          ?.sectionListRenderer?.contents || [];
+      for (const sec of sections) {
+        const items = sec?.itemSectionRenderer?.contents || [];
+        for (const item of items) {
+          const v = item?.videoRenderer;
+          if (!v?.videoId) continue;
+          const title = v.title?.runs?.map((r) => r.text).join('') || 'YouTube Track';
+          const channel =
+            v.ownerText?.runs?.map((r) => r.text).join('') ||
+            v.longBylineText?.runs?.map((r) => r.text).join('') ||
+            'YouTube';
+          const thumbs = v.thumbnail?.thumbnails || [];
+          const thumbnailUrl =
+            thumbs[thumbs.length - 1]?.url ||
+            `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
+          results.push({
+            videoId: v.videoId,
+            title,
+            channel,
+            thumbnailUrl,
+            url: `https://www.youtube.com/watch?v=${v.videoId}`,
+          });
+          if (results.length >= 12) break;
+        }
+        if (results.length >= 12) break;
+      }
+    }
+
+    return res.status(200).json({ results });
+  } catch (error) {
+    console.error('YouTube search error:', error);
+    return res.status(200).json({ results: [] });
+  }
+});
+
+// POST /api/moments — create a new moment (text, image/video, and optional music)
 router.post('/', requireAuth, async (req, res) => {
   try {
     await ensureMomentsTables();
     const content = String(req.body?.content || '').trim();
     const rawBase64 = String(req.body?.imageBase64 || '').trim();
     const mimeType = String(req.body?.mimeType || 'image/jpeg').toLowerCase();
+    const mediaType = mimeType.startsWith('video/') || req.body?.mediaType === 'video'
+      ? 'video'
+      : 'image';
+    const musicTitle = String(req.body?.musicTitle || '').trim().slice(0, 160);
+    const musicArtist = String(req.body?.musicArtist || '').trim().slice(0, 120);
+    const musicUrl = String(req.body?.musicUrl || '').trim().slice(0, 300);
 
     if (!content && !rawBase64) {
-      return res.status(400).json({ error: 'Please write something or attach an image' });
+      return res.status(400).json({ error: 'Please write something or attach media' });
     }
 
     let imageUrl = '';
     if (rawBase64) {
-      const cleanBase64 = rawBase64.replace(/^data:image\/\w+;base64,/, '');
+      const cleanBase64 = rawBase64.replace(/^data:(image|video)\/[\w.+-]+;base64,/, '');
       const buffer = Buffer.from(cleanBase64, 'base64');
-      if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
-        return res.status(400).json({ error: 'Image must be under 5 MB' });
+      const maxBytes = mediaType === 'video' ? 15 * 1024 * 1024 : 5 * 1024 * 1024;
+      if (buffer.length === 0 || buffer.length > maxBytes) {
+        return res.status(400).json({
+          error: mediaType === 'video' ? 'Video must be under 15 MB' : 'Image must be under 5 MB',
+        });
       }
-      let ext = 'jpg';
+      let ext = mediaType === 'video' ? 'mp4' : 'jpg';
       if (mimeType.includes('png')) ext = 'png';
       else if (mimeType.includes('webp')) ext = 'webp';
+      else if (mimeType.includes('quicktime') || mimeType.includes('mov')) ext = 'mov';
+      else if (mimeType.includes('webm')) ext = 'webm';
 
       const dir = path.join(__dirname, '..', '..', '..', 'uploads', 'moments');
       fs.mkdirSync(dir, { recursive: true });
@@ -214,10 +328,10 @@ router.post('/', requireAuth, async (req, res) => {
     }
 
     const inserted = await pool.query(
-      `INSERT INTO moments (user_id, content, image_url)
-       VALUES ($1, $2, $3)
+      `INSERT INTO moments (user_id, content, image_url, media_type, music_title, music_artist, music_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id`,
-      [req.user.id, content, imageUrl]
+      [req.user.id, content, imageUrl, mediaType, musicTitle, musicArtist, musicUrl]
     );
 
     const moment = await fetchMomentWithDetails(inserted.rows[0].id, req.user.id);

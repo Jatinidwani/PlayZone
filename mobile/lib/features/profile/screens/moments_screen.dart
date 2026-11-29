@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image_picker/image_picker.dart';
@@ -6,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/services/api_client.dart';
 import '../../../core/widgets/pz_avatar.dart';
 
-/// White-themed Moments feed screen for a user's profile.
+/// Dark-themed Moments feed screen matching the PlayZone purple atmospheric UI.
 class MomentsScreen extends StatefulWidget {
   const MomentsScreen({
     super.key,
@@ -24,10 +25,10 @@ class MomentsScreen extends StatefulWidget {
 }
 
 class _MomentsScreenState extends State<MomentsScreen> {
-  static const _inkPrimary = Color(0xFF0F172A);
-  static const _inkSecondary = Color(0xFF64748B);
-  static const _border = Color(0xFFE2E8F0);
-  static const _accentIndigo = Color(0xFF4F46E5);
+  static const _bgDark = Color(0xFF0E0C1A);
+  static const _cardBg = Color(0xFF171424);
+  static const _cardBorder = Color(0xFF262238);
+  static const _textMuted = Color(0xFF9E99B0);
 
   List<Map<String, dynamic>> _moments = [];
   bool _loading = true;
@@ -94,7 +95,8 @@ class _MomentsScreenState extends State<MomentsScreen> {
         _moments[index] = {
           ..._moments[index],
           'likedByMe': res['liked'] == true,
-          'likeCount': (res['likeCount'] as num?)?.toInt() ?? _moments[index]['likeCount'],
+          'likeCount':
+              (res['likeCount'] as num?)?.toInt() ?? _moments[index]['likeCount'],
         };
       });
     } catch (e) {
@@ -112,79 +114,6 @@ class _MomentsScreenState extends State<MomentsScreen> {
     }
   }
 
-  void _showMoreMenu(int index) {
-    final moment = _moments[index];
-    final isAuthor = moment['userId'] == ApiClient.currentUser?.id;
-
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (sheetCtx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 8),
-            Container(
-              width: 38,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 8),
-            if (isAuthor)
-              ListTile(
-                leading: const Icon(Icons.delete_outline_rounded, color: Color(0xFFEF4444)),
-                title: const Text(
-                  'Delete',
-                  style: TextStyle(
-                    color: Color(0xFFEF4444),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  _deleteMoment(index);
-                },
-              )
-            else
-              ListTile(
-                leading: const Icon(Icons.flag_outlined, color: _inkSecondary),
-                title: const Text(
-                  'Report Moment',
-                  style: TextStyle(color: _inkPrimary, fontWeight: FontWeight.w500),
-                ),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Moment reported')),
-                  );
-                },
-              ),
-            const Divider(height: 1),
-            ListTile(
-              title: const Center(
-                child: Text(
-                  'Cancel',
-                  style: TextStyle(
-                    color: _inkSecondary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              onTap: () => Navigator.pop(sheetCtx),
-            ),
-            const SizedBox(height: 6),
-          ],
-        ),
-      ),
-    );
-  }
-
   Future<void> _deleteMoment(int index) async {
     final moment = _moments[index];
     final id = moment['id'] as String? ?? '';
@@ -193,12 +122,7 @@ class _MomentsScreenState extends State<MomentsScreen> {
     try {
       await ApiClient.deleteMoment(id);
       if (!mounted) return;
-      setState(() {
-        _moments.removeAt(index);
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Moment deleted')),
-      );
+      setState(() => _moments.removeAt(index));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -208,228 +132,264 @@ class _MomentsScreenState extends State<MomentsScreen> {
   }
 
   void _openCommentsSheet(int index) {
-    final controller = TextEditingController();
+    final moment = _moments[index];
+    final momentId = moment['id'] as String? ?? '';
+    if (momentId.isEmpty) return;
+
+    final comments = List<Map<String, dynamic>>.from(
+      (moment['comments'] as List<dynamic>? ?? const [])
+          .cast<Map<String, dynamic>>(),
+    );
+    final commentCtrl = TextEditingController();
     bool sending = false;
 
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
+      backgroundColor: const Color(0xFF171424),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (sheetCtx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final moment = _moments[index];
-          final comments =
-              (moment['comments'] as List<dynamic>? ?? const [])
-                  .cast<Map<String, dynamic>>();
-          final momentId = moment['id'] as String? ?? '';
-
-          Future<void> submit() async {
-            final text = controller.text.trim();
-            if (text.isEmpty || sending) return;
-            setSheetState(() => sending = true);
-            try {
-              final res = await ApiClient.addMomentComment(
-                momentId: momentId,
-                content: text,
-              );
-              final newComment = res['comment'] as Map<String, dynamic>;
-              final newCount =
-                  (res['commentCount'] as num?)?.toInt() ?? (comments.length + 1);
-              if (mounted) {
-                setState(() {
-                  final updated = List<Map<String, dynamic>>.from(comments)
-                    ..add(newComment);
-                  _moments[index] = {
-                    ..._moments[index],
-                    'comments': updated,
-                    'commentCount': newCount,
-                  };
-                });
-              }
-              controller.clear();
-              setSheetState(() => sending = false);
-            } catch (e) {
-              setSheetState(() => sending = false);
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(e.toString().replaceFirst('Exception: ', '')),
-                  ),
-                );
-              }
-            }
-          }
-
-          return Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(ctx).viewInsets.bottom,
-            ),
-            child: SizedBox(
-              height: MediaQuery.of(ctx).size.height * 0.62,
-              child: Column(
-                children: [
-                  const SizedBox(height: 10),
-                  Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade300,
-                      borderRadius: BorderRadius.circular(2),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(ctx).viewInsets.bottom,
+              ),
+              child: SizedBox(
+                height: MediaQuery.of(ctx).size.height * 0.62,
+                child: Column(
+                  children: [
+                    const SizedBox(height: 10),
+                    Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF4B4760),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                    child: Row(
-                      children: [
-                        Text(
-                          'Comments (${comments.length})',
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: _inkPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: comments.isEmpty
-                        ? const Center(
-                            child: Text(
-                              'No comments yet. Be the first!',
-                              style: TextStyle(color: _inkSecondary),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
+                      child: Row(
+                        children: [
+                          Text(
+                            'Comments (${comments.length})',
+                            style: const TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
                             ),
-                          )
-                        : ListView.separated(
-                            padding: const EdgeInsets.all(16),
-                            itemCount: comments.length,
-                            separatorBuilder: (_, _) => const SizedBox(height: 14),
-                            itemBuilder: (_, i) {
-                              final c = comments[i];
-                              final name = c['authorName'] as String? ?? 'Player';
-                              final avatarUrl = c['authorAvatarUrl'] as String?;
-                              final text = c['content'] as String? ?? '';
-                              final time = _formatTime(c['createdAt'] as String?);
-                              return Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  PZAvatar(
-                                    initials: _initials(name),
-                                    avatarUrl: avatarUrl,
-                                    size: 34,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            onPressed: () => Navigator.of(ctx).pop(),
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              color: _textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1, color: _cardBorder),
+                    Expanded(
+                      child: comments.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'No comments yet. Be the first!',
+                                style: TextStyle(
+                                  color: _textMuted,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            )
+                          : ListView.separated(
+                              padding: const EdgeInsets.all(16),
+                              itemCount: comments.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 12),
+                              itemBuilder: (_, i) {
+                                final c = comments[i];
+                                final name =
+                                    c['authorName'] as String? ?? 'Player';
+                                final initials = name.length >= 2
+                                    ? name.substring(0, 2).toUpperCase()
+                                    : 'PL';
+                                final avatarUrl =
+                                    c['authorAvatarUrl'] as String?;
+                                return Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    PZAvatar(
+                                      avatarUrl: avatarUrl,
+                                      initials: initials,
+                                      size: 34,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Container(
+                                        padding: const EdgeInsets.all(11),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF211E30),
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
                                           children: [
                                             Text(
                                               name,
                                               style: const TextStyle(
                                                 fontSize: 13,
                                                 fontWeight: FontWeight.w700,
-                                                color: _inkPrimary,
+                                                color: Colors.white,
                                               ),
                                             ),
-                                            const SizedBox(width: 8),
+                                            const SizedBox(height: 2),
                                             Text(
-                                              time,
+                                              c['content'] as String? ?? '',
                                               style: const TextStyle(
-                                                fontSize: 11,
-                                                color: _inkSecondary,
+                                                fontSize: 13.5,
+                                                color: Color(0xFFE2E8F0),
                                               ),
                                             ),
                                           ],
                                         ),
-                                        const SizedBox(height: 3),
-                                        Text(
-                                          text,
-                                          style: const TextStyle(
-                                            fontSize: 14,
-                                            color: _inkPrimary,
-                                          ),
-                                        ),
-                                      ],
+                                      ),
                                     ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
-                  ),
-                  const Divider(height: 1),
-                  SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                                  ],
+                                );
+                              },
+                            ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                      decoration: const BoxDecoration(
+                        border: Border(top: BorderSide(color: _cardBorder)),
+                      ),
                       child: Row(
                         children: [
                           Expanded(
                             child: TextField(
-                              controller: controller,
-                              textInputAction: TextInputAction.send,
-                              onSubmitted: (_) => submit(),
+                              controller: commentCtrl,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                              ),
                               decoration: InputDecoration(
-                                hintText: 'Write a comment...',
-                                hintStyle: const TextStyle(color: _inkSecondary),
+                                hintText: 'Add a comment...',
+                                hintStyle: const TextStyle(color: _textMuted),
                                 filled: true,
-                                fillColor: const Color(0xFFF1F5F9),
+                                fillColor: const Color(0xFF211E30),
                                 contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 14,
                                   vertical: 10,
                                 ),
                                 border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(22),
+                                  borderRadius: BorderRadius.circular(20),
                                   borderSide: BorderSide.none,
                                 ),
                               ),
                             ),
                           ),
                           const SizedBox(width: 8),
-                          IconButton(
-                            onPressed: sending ? null : submit,
-                            icon: sending
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(strokeWidth: 2),
-                                  )
-                                : const Icon(
-                                    Icons.send_rounded,
-                                    color: _accentIndigo,
-                                  ),
+                          GestureDetector(
+                            onTap: sending
+                                ? null
+                                : () async {
+                                    final text = commentCtrl.text.trim();
+                                    if (text.isEmpty) return;
+                                    setSheetState(() => sending = true);
+                                    try {
+                                      final res =
+                                          await ApiClient.addMomentComment(
+                                        momentId: momentId,
+                                        content: text,
+                                      );
+                                      final newComment = res['comment']
+                                          as Map<String, dynamic>;
+                                      commentCtrl.clear();
+                                      setSheetState(() {
+                                        comments.add(newComment);
+                                        sending = false;
+                                      });
+                                      if (mounted) {
+                                        setState(() {
+                                          _moments[index] = {
+                                            ..._moments[index],
+                                            'comments': comments,
+                                            'commentCount':
+                                                (res['commentCount'] as num?)
+                                                        ?.toInt() ??
+                                                    comments.length,
+                                          };
+                                        });
+                                      }
+                                    } catch (e) {
+                                      setSheetState(() => sending = false);
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              e
+                                                  .toString()
+                                                  .replaceFirst(
+                                                    'Exception: ',
+                                                    '',
+                                                  ),
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  },
+                            child: Container(
+                              width: 40,
+                              height: 40,
+                              decoration: const BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: Color(0xFF8B63F6),
+                              ),
+                              alignment: Alignment.center,
+                              child: sending
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.send_rounded,
+                                      color: Colors.white,
+                                      size: 18,
+                                    ),
+                            ),
                           ),
                         ],
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
-        },
-      ),
+            );
+          },
+        );
+      },
     );
   }
 
-  String _initials(String name) {
-    final cleaned = name.trim();
-    if (cleaned.length >= 2) return cleaned.substring(0, 2).toUpperCase();
-    return cleaned.isEmpty ? 'PZ' : cleaned.toUpperCase();
-  }
-
-  String _formatTime(String? iso) {
-    if (iso == null || iso.isEmpty) return 'Just now';
+  String _relativeTime(String? iso) {
+    if (iso == null || iso.isEmpty) return 'just now';
     final dt = DateTime.tryParse(iso)?.toLocal();
-    if (dt == null) return 'Just now';
+    if (dt == null) return 'just now';
     final diff = DateTime.now().difference(dt);
-    if (diff.inSeconds < 60) return 'Just now';
+    if (diff.inSeconds < 60) return 'just now';
     if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
     if (diff.inHours < 24) return '${diff.inHours}h ago';
     if (diff.inDays < 7) return '${diff.inDays}d ago';
@@ -439,309 +399,486 @@ class _MomentsScreenState extends State<MomentsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: _inkPrimary, size: 20),
-          onPressed: () => Navigator.of(context).pop(_moments.length),
-        ),
-        title: const Text(
-          'Moments',
-          style: TextStyle(
-            color: _inkPrimary,
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        centerTitle: true,
-        actions: [
-          if (widget.isOwnProfile)
-            IconButton(
-              tooltip: 'New Moment',
-              icon: const Icon(Icons.camera_alt_outlined, color: _inkPrimary, size: 24),
-              onPressed: _openCreateMoment,
-            ),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: _border.withValues(alpha: 0.9)),
-        ),
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(_error!, style: const TextStyle(color: _inkSecondary)),
-                        const SizedBox(height: 12),
-                        OutlinedButton(
-                          onPressed: _loadMoments,
-                          child: const Text('Retry'),
-                        ),
-                      ],
+      backgroundColor: _bgDark,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: Column(
+              children: [
+                // Top Header Bar
+                Container(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: Color(0xFF1F1C2E)),
                     ),
                   ),
-                )
-              : _moments.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(32),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.photo_library_outlined,
-                              size: 56,
-                              color: Colors.grey.shade300,
-                            ),
-                            const SizedBox(height: 12),
-                            const Text(
-                              'No moments yet',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                                color: _inkPrimary,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              widget.isOwnProfile
-                                  ? 'Tap the camera icon on the top right to share your first moment!'
-                                  : '${widget.displayName} has not posted any moments yet.',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                color: _inkSecondary,
-                              ),
-                            ),
-                          ],
+                  child: Row(
+                    children: [
+                      GestureDetector(
+                        onTap: () => Navigator.of(context).pop(_moments.length),
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFF1A172B),
+                            border: Border.all(color: const Color(0xFF2A263F)),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            Icons.chevron_left_rounded,
+                            color: Colors.white,
+                            size: 22,
+                          ),
                         ),
                       ),
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _loadMoments,
-                      child: ListView.separated(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        itemCount: _moments.length,
-                        separatorBuilder: (_, _) => Divider(
-                          height: 1,
-                          color: _border.withValues(alpha: 0.7),
+                      const SizedBox(width: 14),
+                      const Text(
+                        'Moments',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
                         ),
-                        itemBuilder: (_, index) => _buildMomentCard(index),
                       ),
+                      const Spacer(),
+                      if (widget.isOwnProfile)
+                        GestureDetector(
+                          onTap: _openCreateMoment,
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: const LinearGradient(
+                                colors: [Color(0xFFE07BF3), Color(0xFF8B63F6)],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(0xFFA855F7)
+                                      .withValues(alpha: 0.45),
+                                  blurRadius: 14,
+                                  spreadRadius: 1,
+                                ),
+                              ],
+                            ),
+                            alignment: Alignment.center,
+                            child: const Icon(
+                              Icons.camera_alt_outlined,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+
+                // Body
+                Expanded(
+                  child: _loading
+                      ? const Center(
+                          child: CircularProgressIndicator(
+                            color: Color(0xFFA78BFA),
+                          ),
+                        )
+                      : _error != null
+                          ? Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    _error!,
+                                    style: const TextStyle(color: _textMuted),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextButton(
+                                    onPressed: _loadMoments,
+                                    child: const Text('Retry'),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : _moments.isEmpty
+                              ? _buildEmptyState()
+                              : RefreshIndicator(
+                                  onRefresh: _loadMoments,
+                                  child: ListView.separated(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      14,
+                                      14,
+                                      14,
+                                      24,
+                                    ),
+                                    itemCount: _moments.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(height: 14),
+                                    itemBuilder: (context, index) =>
+                                        _buildMomentCard(index),
+                                  ),
+                                ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return Align(
+      alignment: const Alignment(0, -0.58),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: BoxDecoration(
+                color: const Color(0xFF2B1626),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              alignment: Alignment.center,
+              child: const Icon(
+                Icons.camera_alt_outlined,
+                color: Color(0xFFF472B6),
+                size: 30,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              widget.isOwnProfile
+                  ? 'You have no Moments yet'
+                  : 'No Moments yet',
+              style: const TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Share a photo or a video with everyone here.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13.5,
+                color: _textMuted,
+              ),
+            ),
+            if (widget.isOwnProfile) ...[
+              const SizedBox(height: 20),
+              GestureDetector(
+                onTap: _openCreateMoment,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 26,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF9370F8),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Text(
+                    'Create Reel',
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
                     ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
   Widget _buildMomentCard(int index) {
     final m = _moments[index];
-    final authorName = m['authorName'] as String? ?? widget.displayName;
+    final authorName = m['authorName'] as String? ?? 'Player';
+    final initials = authorName.length >= 2
+        ? authorName.substring(0, 2).toUpperCase()
+        : 'PL';
     final avatarUrl = m['authorAvatarUrl'] as String?;
-    final content = (m['content'] as String? ?? '').trim();
-    final imageUrl = (m['imageUrl'] as String? ?? '').trim();
-    final timeStr = _formatTime(m['createdAt'] as String?);
+    final content = m['content'] as String? ?? '';
+    final imageUrl = m['imageUrl'] as String? ?? '';
+    final mediaType = m['mediaType'] as String? ?? 'image';
+    final musicTitle = m['musicTitle'] as String? ?? '';
     final likeCount = (m['likeCount'] as num?)?.toInt() ?? 0;
     final likedByMe = m['likedByMe'] == true;
     final commentCount = (m['commentCount'] as num?)?.toInt() ?? 0;
-    final comments = (m['comments'] as List<dynamic>? ?? const [])
-        .cast<Map<String, dynamic>>();
+    final isAuthor = m['userId'] == ApiClient.currentUser?.id;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+    return Container(
+      decoration: BoxDecoration(
+        color: _cardBg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: _cardBorder),
+      ),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header: avatar + name + time + "..."
+          // Author Row
           Row(
             children: [
-              PZAvatar(
-                initials: _initials(authorName),
-                avatarUrl: avatarUrl,
-                size: 42,
+              Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: const Color(0xFFFBBF24),
+                    width: 1.8,
+                  ),
+                ),
+                child: PZAvatar(
+                  avatarUrl: avatarUrl,
+                  initials: initials,
+                  size: 40,
+                ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 11),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       authorName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: _inkPrimary,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 1),
                     Text(
-                      timeStr,
+                      _relativeTime(m['createdAt'] as String?),
                       style: const TextStyle(
                         fontSize: 12,
-                        color: _inkSecondary,
+                        color: _textMuted,
                       ),
                     ),
                   ],
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.more_horiz_rounded, color: _inkSecondary),
-                onPressed: () => _showMoreMenu(index),
-                tooltip: 'More',
-              ),
+              if (isAuthor)
+                PopupMenuButton<String>(
+                  color: const Color(0xFF1F1C2E),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(color: Color(0xFF322D48)),
+                  ),
+                  icon: const Icon(
+                    Icons.more_horiz_rounded,
+                    color: _textMuted,
+                    size: 22,
+                  ),
+                  onSelected: (v) {
+                    if (v == 'delete') _deleteMoment(index);
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem<String>(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.delete_outline_rounded,
+                            color: Color(0xFFF87171),
+                            size: 19,
+                          ),
+                          SizedBox(width: 10),
+                          Text(
+                            'Delete',
+                            style: TextStyle(
+                              color: Color(0xFFF87171),
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
             ],
           ),
 
-          // Text content (first)
           if (content.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Text(
               content,
               style: const TextStyle(
-                fontSize: 15,
-                height: 1.45,
-                color: _inkPrimary,
+                fontSize: 14.5,
+                color: Colors.white,
+                height: 1.4,
               ),
             ),
           ],
 
-          // Image below text
           if (imageUrl.isNotEmpty) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 340),
-                child: Image.network(
-                  ApiClient.resolveImageUrl(imageUrl),
-                  width: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Container(
-                    height: 180,
-                    color: const Color(0xFFF1F5F9),
-                    alignment: Alignment.center,
-                    child: const Icon(
-                      Icons.broken_image_outlined,
-                      color: _inkSecondary,
-                      size: 36,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-
-          // Like & Comment bar below image
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              InkWell(
-                onTap: () => _toggleLike(index),
-                borderRadius: BorderRadius.circular(8),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  child: Row(
-                    children: [
-                      Icon(
-                        likedByMe
-                            ? Icons.favorite_rounded
-                            : Icons.favorite_border_rounded,
-                        size: 21,
-                        color: likedByMe ? const Color(0xFFEF4444) : _inkSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        likeCount > 0 ? '$likeCount' : 'Like',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: likedByMe ? const Color(0xFFEF4444) : _inkSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 22),
-              InkWell(
-                onTap: () => _openCommentsSheet(index),
-                borderRadius: BorderRadius.circular(8),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.chat_bubble_outline_rounded,
-                        size: 20,
-                        color: _inkSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        commentCount > 0 ? '$commentCount' : 'Comment',
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: _inkSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-
-          // Inline comment preview if comments exist
-          if (comments.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final c in comments.take(2))
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: RichText(
-                        text: TextSpan(
-                          style: const TextStyle(fontSize: 13, color: _inkPrimary),
-                          children: [
-                            TextSpan(
-                              text: '${c['authorName'] ?? 'Player'}: ',
-                              style: const TextStyle(fontWeight: FontWeight.w700),
+              borderRadius: BorderRadius.circular(14),
+              child: mediaType == 'video'
+                  ? Container(
+                      height: 210,
+                      width: double.infinity,
+                      color: const Color(0xFF0A0814),
+                      alignment: Alignment.center,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 54,
+                            height: 54,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: Colors.white.withValues(alpha: 0.14),
                             ),
-                            TextSpan(text: c['content'] as String? ?? ''),
-                          ],
-                        ),
+                            child: const Icon(
+                              Icons.play_arrow_rounded,
+                              color: Colors.white,
+                              size: 32,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Video Moment',
+                            style: TextStyle(
+                              color: _textMuted,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  if (comments.length > 2)
-                    GestureDetector(
-                      onTap: () => _openCommentsSheet(index),
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          'View all ${comments.length} comments',
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: _accentIndigo,
+                    )
+                  : ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 320),
+                      child: Image.network(
+                        ApiClient.resolveImageUrl(imageUrl),
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Container(
+                          height: 160,
+                          color: const Color(0xFF1F1C2E),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            Icons.broken_image_outlined,
+                            color: _textMuted,
                           ),
                         ),
                       ),
                     ),
+            ),
+          ],
+
+          if (musicTitle.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFF231F36),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.headphones_rounded,
+                    color: Color(0xFFA78BFA),
+                    size: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      musicTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFD8B4FE),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 ],
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              GestureDetector(
+                onTap: () => _toggleLike(index),
+                child: Row(
+                  children: [
+                    Icon(
+                      likedByMe
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      color: likedByMe
+                          ? const Color(0xFFF472B6)
+                          : _textMuted,
+                      size: 21,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '$likeCount',
+                      style: TextStyle(
+                        color: likedByMe
+                            ? const Color(0xFFF472B6)
+                            : _textMuted,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 20),
+              GestureDetector(
+                onTap: () => _openCommentsSheet(index),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      color: _textMuted,
+                      size: 19,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '$commentCount',
+                      style: const TextStyle(
+                        color: _textMuted,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          if (likeCount > 0) ...[
+            const SizedBox(height: 8),
+            Text(
+              '$likeCount liked this',
+              style: const TextStyle(
+                color: _textMuted,
+                fontSize: 12.5,
               ),
             ),
           ],
@@ -751,7 +888,7 @@ class _MomentsScreenState extends State<MomentsScreen> {
   }
 }
 
-/// Screen to create and post a new Moment (text + optional image from Gallery/Camera).
+/// Dark-themed Create Post screen matching the PlayZone Moments UI.
 class CreateMomentScreen extends StatefulWidget {
   const CreateMomentScreen({super.key});
 
@@ -760,39 +897,45 @@ class CreateMomentScreen extends StatefulWidget {
 }
 
 class _CreateMomentScreenState extends State<CreateMomentScreen> {
-  static const _inkPrimary = Color(0xFF0F172A);
-  static const _inkSecondary = Color(0xFF64748B);
-  static const _border = Color(0xFFE2E8F0);
-  static const _accentIndigo = Color(0xFF4F46E5);
+  static const _bgDark = Color(0xFF0E0C1A);
+  static const _textMuted = Color(0xFF9E99B0);
+  static const _borderSubtle = Color(0xFF221E32);
 
-  final TextEditingController _textController = TextEditingController();
-  final ImagePicker _picker = ImagePicker();
+  final TextEditingController _captionCtrl = TextEditingController();
+  final FocusNode _captionFocus = FocusNode();
 
-  Uint8List? _imageBytes;
-  String _mimeType = 'image/jpeg';
+  Uint8List? _mediaBytes;
+  String _mediaMime = 'image/jpeg';
+  String _mediaType = 'image'; // 'image' or 'video'
+
+  Map<String, dynamic>? _selectedMusic;
   bool _posting = false;
 
-  bool get _canPost =>
-      !_posting &&
-      (_textController.text.trim().isNotEmpty || _imageBytes != null);
+  @override
+  void initState() {
+    super.initState();
+    _captionFocus.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
 
   @override
   void dispose() {
-    _textController.dispose();
+    _captionCtrl.dispose();
+    _captionFocus.dispose();
     super.dispose();
   }
 
-  Future<void> _pickImage(ImageSource source) async {
+  Future<void> _pickPhoto() async {
     try {
-      final file = await _picker.pickImage(
-        source: source,
-        maxWidth: 1280,
-        maxHeight: 1280,
-        imageQuality: 85,
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 84,
+        maxWidth: 1440,
       );
-      if (file == null) return;
-      final bytes = await file.readAsBytes();
-      final lower = file.name.toLowerCase();
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      final lower = picked.name.toLowerCase();
       final mime = lower.endsWith('.png')
           ? 'image/png'
           : lower.endsWith('.webp')
@@ -800,88 +943,140 @@ class _CreateMomentScreenState extends State<CreateMomentScreen> {
               : 'image/jpeg';
       if (!mounted) return;
       setState(() {
-        _imageBytes = bytes;
-        _mimeType = mime;
+        _mediaBytes = bytes;
+        _mediaMime = mime;
+        _mediaType = 'image';
       });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not pick image: $e')),
+        SnackBar(content: Text('Could not pick photo: $e')),
       );
     }
   }
 
-  void _showImageSourceSheet() {
+  Future<void> _pickVideo() async {
+    try {
+      final picked = await ImagePicker().pickVideo(
+        source: ImageSource.gallery,
+        maxDuration: const Duration(minutes: 2),
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 15 * 1024 * 1024) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Video must be under 15 MB')),
+        );
+        return;
+      }
+      final lower = picked.name.toLowerCase();
+      final mime = lower.endsWith('.mov')
+          ? 'video/quicktime'
+          : lower.endsWith('.webm')
+              ? 'video/webm'
+              : 'video/mp4';
+      if (!mounted) return;
+      setState(() {
+        _mediaBytes = bytes;
+        _mediaMime = mime;
+        _mediaType = 'video';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not pick video: $e')),
+      );
+    }
+  }
+
+  void _showMediaChoiceSheet() {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: Colors.white,
+      backgroundColor: const Color(0xFF171424),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (sheetCtx) => SafeArea(
+      builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Container(
               width: 38,
               height: 4,
               decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
+                color: const Color(0xFF4B4760),
+                borderRadius: BorderRadius.circular(999),
               ),
             ),
             const SizedBox(height: 8),
             ListTile(
-              leading: const Icon(Icons.photo_library_outlined, color: _inkPrimary),
+              leading: const Icon(
+                Icons.image_outlined,
+                color: Color(0xFFA78BFA),
+              ),
               title: const Text(
-                'Image',
-                style: TextStyle(fontWeight: FontWeight.w600, color: _inkPrimary),
+                'Choose Photo',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
               ),
               onTap: () {
-                Navigator.pop(sheetCtx);
-                _pickImage(ImageSource.gallery);
+                Navigator.of(ctx).pop();
+                _pickPhoto();
               },
             ),
             ListTile(
-              leading: const Icon(Icons.camera_alt_outlined, color: _inkPrimary),
+              leading: const Icon(
+                Icons.movie_outlined,
+                color: Color(0xFFEC6EEB),
+              ),
               title: const Text(
-                'Camera',
-                style: TextStyle(fontWeight: FontWeight.w600, color: _inkPrimary),
+                'Choose Video',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
               ),
               onTap: () {
-                Navigator.pop(sheetCtx);
-                _pickImage(ImageSource.camera);
+                Navigator.of(ctx).pop();
+                _pickVideo();
               },
             ),
-            const Divider(height: 1),
-            ListTile(
-              title: const Center(
-                child: Text(
-                  'Cancel',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: _inkSecondary,
-                  ),
-                ),
-              ),
-              onTap: () => Navigator.pop(sheetCtx),
-            ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
           ],
         ),
       ),
     );
   }
 
-  Future<void> _submitMoment() async {
-    if (!_canPost) return;
+  Future<void> _openAddMusicSheet() async {
+    final track = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const _AddMusicSheet(),
+    );
+    if (track != null && mounted) {
+      setState(() => _selectedMusic = track);
+    }
+  }
+
+  void _showComingSoon(String label) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$label is coming soon!')),
+    );
+  }
+
+  Future<void> _submitPost() async {
+    final caption = _captionCtrl.text.trim();
+    if (caption.isEmpty && _mediaBytes == null) return;
     setState(() => _posting = true);
     try {
       final created = await ApiClient.createMoment(
-        content: _textController.text.trim(),
-        imageBytes: _imageBytes,
-        mimeType: _mimeType,
+        content: caption,
+        imageBytes: _mediaBytes,
+        mimeType: _mediaMime,
+        mediaType: _mediaType,
+        musicTitle: _selectedMusic?['title'] as String?,
+        musicArtist: _selectedMusic?['channel'] as String?,
+        musicUrl: _selectedMusic?['url'] as String?,
       );
       if (!mounted) return;
       Navigator.of(context).pop(created);
@@ -896,142 +1091,854 @@ class _CreateMomentScreenState extends State<CreateMomentScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final user = ApiClient.currentUser;
+    final displayName = user?.displayName ?? 'Player';
+    final initials = displayName.length >= 2
+        ? displayName.substring(0, 2).toUpperCase()
+        : 'PL';
+    final canPost =
+        (_captionCtrl.text.trim().isNotEmpty || _mediaBytes != null) &&
+        !_posting;
+
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: _inkPrimary, size: 20),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        title: const Text(
-          'Create Moment',
-          style: TextStyle(
-            color: _inkPrimary,
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: TextButton(
-              onPressed: _canPost ? _submitMoment : null,
-              style: TextButton.styleFrom(
-                backgroundColor: _canPost ? _accentIndigo : const Color(0xFFE2E8F0),
-                foregroundColor: Colors.white,
-                disabledForegroundColor: _inkSecondary,
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
-                ),
-              ),
-              child: _posting
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Text(
-                      'Post',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+      backgroundColor: _bgDark,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: Column(
+              children: [
+                // Top Bar: X | Create Post | Post
+                Container(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: _borderSubtle),
                     ),
+                  ),
+                  child: Row(
+                    children: [
+                      GestureDetector(
+                        onTap: () => Navigator.of(context).pop(),
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFF1A172B),
+                            border: Border.all(color: const Color(0xFF2A263F)),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                      ),
+                      const Expanded(
+                        child: Text(
+                          'Create Post',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: canPost ? _submitPost : null,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            gradient: canPost
+                                ? const LinearGradient(
+                                    colors: [
+                                      Color(0xFFEC6EEB),
+                                      Color(0xFF9370F8),
+                                    ],
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                  )
+                                : null,
+                            color: canPost ? null : const Color(0xFF3E2E5C),
+                          ),
+                          child: _posting
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Text(
+                                  'Post',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: canPost
+                                        ? Colors.white
+                                        : const Color(0xFF7D7496),
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Scrollable Form Content
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Avatar + Caption Box
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(2),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: const Color(0xFF5D4B8C),
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: PZAvatar(
+                                avatarUrl: user?.avatarUrl,
+                                initials: initials,
+                                size: 42,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Container(
+                                padding: _captionFocus.hasFocus ||
+                                        _captionCtrl.text.isNotEmpty
+                                    ? const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 8,
+                                      )
+                                    : EdgeInsets.zero,
+                                decoration: _captionFocus.hasFocus ||
+                                        _captionCtrl.text.isNotEmpty
+                                    ? BoxDecoration(
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.75),
+                                          width: 1.1,
+                                        ),
+                                      )
+                                    : null,
+                                child: TextField(
+                                  controller: _captionCtrl,
+                                  focusNode: _captionFocus,
+                                  onChanged: (_) => setState(() {}),
+                                  minLines: 3,
+                                  maxLines: 6,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                  ),
+                                  decoration: const InputDecoration(
+                                    hintText: 'Share a moment with PlayZone...',
+                                    hintStyle: TextStyle(
+                                      color: Color(0xFF7D7890),
+                                      fontSize: 15.5,
+                                    ),
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 18),
+
+                        // Attached media + Dashed Add Photo/Video box
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 12,
+                          children: [
+                            if (_mediaBytes != null)
+                              Stack(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Container(
+                                      width: 112,
+                                      height: 112,
+                                      color: const Color(0xFF0A0814),
+                                      child: _mediaType == 'video'
+                                          ? const Center(
+                                              child: Icon(
+                                                Icons.videocam_rounded,
+                                                color: Colors.white,
+                                                size: 34,
+                                              ),
+                                            )
+                                          : Image.memory(
+                                              _mediaBytes!,
+                                              fit: BoxFit.cover,
+                                            ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    top: 6,
+                                    right: 6,
+                                    child: GestureDetector(
+                                      onTap: () => setState(() {
+                                        _mediaBytes = null;
+                                      }),
+                                      child: Container(
+                                        width: 22,
+                                        height: 22,
+                                        decoration: BoxDecoration(
+                                          color: Colors.black
+                                              .withValues(alpha: 0.65),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: const Icon(
+                                          Icons.close_rounded,
+                                          color: Colors.white,
+                                          size: 14,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            GestureDetector(
+                              onTap: _showMediaChoiceSheet,
+                              child: CustomPaint(
+                                painter: _DashedRectPainter(
+                                  color: const Color(0xFF47415F),
+                                  radius: 14,
+                                ),
+                                child: Container(
+                                  width: 112,
+                                  height: 112,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF171424),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: const Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.add_rounded,
+                                        color: _textMuted,
+                                        size: 24,
+                                      ),
+                                      SizedBox(height: 6),
+                                      Text(
+                                        'Add Photo/Video',
+                                        style: TextStyle(
+                                          color: _textMuted,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 22),
+                        const Divider(height: 1, color: _borderSubtle),
+
+                        // Music Row
+                        InkWell(
+                          onTap: _openAddMusicSheet,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 38,
+                                  height: 38,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF1E1B2E),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: const Icon(
+                                    Icons.headphones_rounded,
+                                    color: Colors.white,
+                                    size: 19,
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                const Text(
+                                  'Music',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Text(
+                                    _selectedMusic == null
+                                        ? 'None'
+                                        : (_selectedMusic!['title']
+                                                as String? ??
+                                            'Selected track'),
+                                    textAlign: TextAlign.right,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: _textMuted,
+                                      fontSize: 13.5,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: _textMuted,
+                                  size: 20,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (_selectedMusic != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: GestureDetector(
+                              onTap: () => setState(() => _selectedMusic = null),
+                              child: const Text(
+                                'Remove music',
+                                style: TextStyle(
+                                  color: _textMuted,
+                                  fontSize: 12.5,
+                                  decoration: TextDecoration.underline,
+                                  decorationColor: _textMuted,
+                                ),
+                              ),
+                            ),
+                          ),
+
+                        const Divider(height: 1, color: _borderSubtle),
+
+                        // Audience Row (Coming Soon)
+                        InkWell(
+                          onTap: () => _showComingSoon('Audience'),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 38,
+                                  height: 38,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF1E1B2E),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: const Icon(
+                                    Icons.language_rounded,
+                                    color: Colors.white,
+                                    size: 19,
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                const Text(
+                                  'Audience',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const Spacer(),
+                                const Text(
+                                  'Feed (Friends)',
+                                  style: TextStyle(
+                                    color: _textMuted,
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: _textMuted,
+                                  size: 20,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const Divider(height: 1, color: _borderSubtle),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Bottom 4 Action Icons: Photo | Video | Emoji | Music
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 10,
+                  ),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: _borderSubtle),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      GestureDetector(
+                        onTap: _pickPhoto,
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF282240),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: const Color(0xFF5B4B8A),
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            Icons.image_outlined,
+                            color: Color(0xFFA78BFA),
+                            size: 22,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: _pickVideo,
+                        icon: const Icon(
+                          Icons.movie_outlined,
+                          color: _textMuted,
+                          size: 23,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => _showComingSoon('Emoji'),
+                        icon: const Icon(
+                          Icons.sentiment_satisfied_alt_outlined,
+                          color: _textMuted,
+                          size: 23,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: _openAddMusicSheet,
+                        icon: const Icon(
+                          Icons.headphones_rounded,
+                          color: _textMuted,
+                          size: 23,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: _border.withValues(alpha: 0.9)),
         ),
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
+    );
+  }
+}
+
+class _AddMusicSheet extends StatefulWidget {
+  const _AddMusicSheet();
+
+  @override
+  State<_AddMusicSheet> createState() => _AddMusicSheetState();
+}
+
+class _AddMusicSheetState extends State<_AddMusicSheet> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  int _tab = 0; // 0 = PlayZone picks, 1 = YouTube
+  bool _searching = false;
+  List<Map<String, dynamic>> _results = [];
+  String? _searchError;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _searchYouTube() async {
+    final q = _searchCtrl.text.trim();
+    if (q.isEmpty || _searching) return;
+    setState(() {
+      _searching = true;
+      _searchError = null;
+    });
+    try {
+      final list = await ApiClient.searchMomentYouTube(q);
+      if (!mounted) return;
+      setState(() {
+        _results = list;
+        _searching = false;
+        if (list.isEmpty) {
+          _searchError = 'No tracks found. Try another search or link.';
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searching = false;
+        _searchError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sheetHeight = _tab == 0
+        ? MediaQuery.of(context).size.height * 0.30
+        : MediaQuery.of(context).size.height * 0.62;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+      height: sheetHeight + bottomInset,
+      padding: EdgeInsets.only(bottom: bottomInset),
+      decoration: const BoxDecoration(
+        color: Color(0xFF171424),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: SafeArea(
+        top: false,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Caption / Moment text input first
-            TextField(
-              controller: _textController,
-              maxLines: 6,
-              minLines: 4,
-              maxLength: 500,
-              onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: 16, color: _inkPrimary),
-              decoration: const InputDecoration(
-                hintText: 'Share what is on your mind...',
-                hintStyle: TextStyle(color: _inkSecondary, fontSize: 15.5),
-                border: InputBorder.none,
-                counterText: '',
+            const SizedBox(height: 10),
+            Center(
+              child: Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF4B4760),
+                  borderRadius: BorderRadius.circular(999),
+                ),
               ),
             ),
-            const SizedBox(height: 16),
-
-            // "+" Image picker box below text
-            if (_imageBytes == null)
-              InkWell(
-                onTap: _showImageSourceSheet,
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  width: 112,
-                  height: 112,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: _border, width: 1.5),
-                  ),
-                  child: const Center(
-                    child: Icon(
-                      Icons.add_rounded,
-                      size: 38,
-                      color: _inkSecondary,
-                    ),
-                  ),
-                ),
-              )
-            else
-              Stack(
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 10, 8),
+              child: Row(
                 children: [
-                  GestureDetector(
-                    onTap: _showImageSourceSheet,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: Image.memory(
-                        _imageBytes!,
-                        width: 150,
-                        height: 150,
-                        fit: BoxFit.cover,
-                      ),
+                  const Text(
+                    'Add music',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
-                  Positioned(
-                    top: 6,
-                    right: 6,
-                    child: GestureDetector(
-                      onTap: () => setState(() => _imageBytes = null),
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.65),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.close_rounded,
-                          color: Colors.white,
-                          size: 16,
-                        ),
-                      ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: Color(0xFF9E99B0),
+                      size: 22,
                     ),
                   ),
                 ],
               ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: Container(
+                height: 42,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF211E30),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _tab = 0),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: _tab == 0
+                                ? const Color(0xFF2C283E)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'PlayZone picks',
+                            style: TextStyle(
+                              color: _tab == 0
+                                  ? Colors.white
+                                  : const Color(0xFF9E99B0),
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _tab = 1),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: _tab == 1
+                                ? const Color(0xFF2C283E)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'YouTube',
+                            style: TextStyle(
+                              color: _tab == 1
+                                  ? Colors.white
+                                  : const Color(0xFF9E99B0),
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (_tab == 0)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 18),
+                child: Text(
+                  'No curated tracks yet — try YouTube or ask an admin to add music.',
+                  style: TextStyle(
+                    color: Color(0xFF9E99B0),
+                    fontSize: 13.5,
+                    height: 1.4,
+                  ),
+                ),
+              )
+            else ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF211E30),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: const Color(0xFF322D46)),
+                        ),
+                        child: TextField(
+                          controller: _searchCtrl,
+                          onSubmitted: (_) => _searchYouTube(),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Search YouTube or paste a link',
+                            hintStyle: TextStyle(
+                              color: Color(0xFF7D7890),
+                              fontSize: 13.5,
+                            ),
+                            border: InputBorder.none,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    GestureDetector(
+                      onTap: _searchYouTube,
+                      child: Container(
+                        height: 44,
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF7C5CE6),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        alignment: Alignment.center,
+                        child: _searching
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Text(
+                                'Search',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: _searchError != null && _results.isEmpty
+                    ? Center(
+                        child: Text(
+                          _searchError!,
+                          style: const TextStyle(
+                            color: Color(0xFF9E99B0),
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+                        itemCount: _results.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 10),
+                        itemBuilder: (context, index) {
+                          final item = _results[index];
+                          final title = item['title'] as String? ?? '';
+                          final channel = item['channel'] as String? ?? '';
+                          final thumb = item['thumbnailUrl'] as String? ?? '';
+                          return InkWell(
+                            onTap: () => Navigator.of(context).pop(item),
+                            borderRadius: BorderRadius.circular(14),
+                            child: Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1E1B2C),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: const Color(0xFF2D2842),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.network(
+                                      thumb,
+                                      width: 82,
+                                      height: 52,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) => Container(
+                                        width: 82,
+                                        height: 52,
+                                        color: const Color(0xFF2A263F),
+                                        child: const Icon(
+                                          Icons.music_note_rounded,
+                                          color: Color(0xFF9E99B0),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          title,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          channel,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFF9E99B0),
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
+}
+
+class _DashedRectPainter extends CustomPainter {
+  const _DashedRectPainter({
+    required this.color,
+    required this.radius,
+  });
+
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.2
+      ..style = PaintingStyle.stroke;
+
+    final rrect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, 0, size.width, size.height),
+      Radius.circular(radius),
+    );
+    final path = Path()..addRRect(rrect);
+    const dashWidth = 5.0;
+    const dashSpace = 4.0;
+    for (final metric in path.computeMetrics()) {
+      double distance = 0;
+      while (distance < metric.length) {
+        final next = math.min(distance + dashWidth, metric.length);
+        canvas.drawPath(metric.extractPath(distance, next), paint);
+        distance += dashWidth + dashSpace;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedRectPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radius != radius;
 }

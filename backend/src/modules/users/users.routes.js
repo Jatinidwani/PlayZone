@@ -4,6 +4,7 @@ const path = require('path');
 const { pool } = require('../../config/db');
 const { requireAuth } = require('../../middleware/auth');
 const { formatUserRow } = require('../auth/auth.routes');
+const { isUserOnline } = require('../../sockets/socket');
 
 const router = express.Router();
 
@@ -66,6 +67,7 @@ router.put('/me', requireAuth, async (req, res) => {
     const avatarId = req.body.avatarId ? String(req.body.avatarId).trim() : null;
     const gender = req.body.gender !== undefined ? String(req.body.gender).trim() : null;
     const birthday = req.body.birthday !== undefined ? String(req.body.birthday).trim() : null;
+    const region = req.body.region !== undefined ? String(req.body.region).trim() : null;
 
     if (!displayName) {
       return res.status(400).json({ error: 'Display name cannot be empty' });
@@ -77,10 +79,11 @@ router.put('/me', requireAuth, async (req, res) => {
            signature = $2,
            avatar_id = COALESCE($3, avatar_id),
            gender = COALESCE($4, gender),
-           birthday = COALESCE($5, birthday)
-       WHERE id = $6
+           birthday = COALESCE($5, birthday),
+           region = COALESCE($6, region)
+       WHERE id = $7
        RETURNING *`,
-      [displayName, signature, avatarId, gender, birthday, req.user.id]
+      [displayName, signature, avatarId, gender, birthday, region, req.user.id]
     );
 
     const titlesRes = await pool.query(
@@ -309,7 +312,7 @@ router.get('/:id', requireAuth, async (req, res) => {
     }
 
     const userRow = userRes.rows[0];
-    const [titlesRes, gamesRes, friendRes] = await Promise.all([
+    const [titlesRes, gamesRes, friendRes, giftsReceivedRes, giftsGivenRes] = await Promise.all([
       pool.query(
         'SELECT id, label, icon_key, color_hex, source FROM user_titles WHERE user_id = $1 ORDER BY awarded_at DESC',
         [userRow.id]
@@ -326,6 +329,14 @@ router.get('/:id', requireAuth, async (req, res) => {
          LIMIT 1`,
         [req.user.id, userRow.id]
       ),
+      pool.query(
+        'SELECT COUNT(*)::int AS cnt FROM gift_logs WHERE receiver_id = $1',
+        [userRow.id]
+      ).catch(() => ({ rows: [{ cnt: 0 }] })),
+      pool.query(
+        'SELECT COUNT(*)::int AS cnt FROM gift_logs WHERE sender_id = $1',
+        [userRow.id]
+      ).catch(() => ({ rows: [{ cnt: 0 }] })),
     ]);
 
     let friendshipStatus = 'none';
@@ -339,10 +350,16 @@ router.get('/:id', requireAuth, async (req, res) => {
       }
     }
 
+    const isOnline =
+      userRow.show_online_status === false ? false : isUserOnline(userRow.id);
+
     return res.status(200).json({
       user: formatUserRow(userRow, titlesRes.rows),
       gamesPlayed: gamesRes.rows[0]?.cnt ?? 0,
       friendshipStatus,
+      isOnline,
+      giftsReceived: giftsReceivedRes.rows[0]?.cnt ?? 0,
+      giftsGiven: giftsGivenRes.rows[0]?.cnt ?? 0,
     });
   } catch (error) {
     console.error('Fetch user profile error:', error);

@@ -18,6 +18,7 @@ class UserSession {
     required this.signature,
     this.gender = '',
     this.birthday = '',
+    this.region = '🇮🇳 India',
     required this.xp,
     required this.level,
     required this.coins,
@@ -38,6 +39,7 @@ class UserSession {
   final String signature;
   final String gender;
   final String birthday;
+  final String region;
   final int xp;
   final int level;
   final int coins;
@@ -67,6 +69,7 @@ class UserSession {
       signature: signature,
       gender: gender,
       birthday: birthday,
+      region: region,
       xp: xp,
       level: level,
       coins: newCoins,
@@ -90,6 +93,7 @@ class UserSession {
       signature: signature,
       gender: gender,
       birthday: birthday,
+      region: region,
       xp: xp,
       level: level ?? this.level,
       coins: coins ?? this.coins,
@@ -114,6 +118,7 @@ class UserSession {
       signature: json['signature'] as String? ?? '',
       gender: json['gender'] as String? ?? '',
       birthday: json['birthday'] as String? ?? '',
+      region: json['region'] as String? ?? '🇮🇳 India',
       xp: (json['xp'] as num?)?.toInt() ?? 0,
       level: (json['level'] as num?)?.toInt() ?? 1,
       coins: (json['coins'] as num?)?.toInt() ?? 2500,
@@ -277,6 +282,7 @@ class ApiClient {
     required String signature,
     String? gender,
     String? birthday,
+    String? region,
   }) async {
     final response = await http
         .put(
@@ -287,6 +293,7 @@ class ApiClient {
             'signature': signature,
             if (gender != null) 'gender': gender,
             if (birthday != null) 'birthday': birthday,
+            if (region != null) 'region': region,
           }),
         )
         .timeout(const Duration(seconds: 8));
@@ -404,6 +411,21 @@ class ApiClient {
     if (response.statusCode != 200) {
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       throw Exception(data['error'] ?? 'Failed to respond');
+    }
+  }
+
+  static Future<void> cancelFriendRequest(String requestId) async {
+    final response = await http
+        .delete(
+          Uri.parse(
+            '$baseUrl/api/friends/request/${Uri.encodeComponent(requestId)}',
+          ),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 6));
+    if (response.statusCode != 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      throw Exception(data['error'] ?? 'Failed to cancel request');
     }
   }
 
@@ -995,10 +1017,33 @@ class ApiClient {
     return list.cast<Map<String, dynamic>>();
   }
 
+  static Future<List<Map<String, dynamic>>> searchMomentYouTube(
+    String query,
+  ) async {
+    final response = await http
+        .get(
+          Uri.parse(
+            '$baseUrl/api/moments/youtube-search?q=${Uri.encodeQueryComponent(query)}',
+          ),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 10));
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode != 200) {
+      throw Exception(data['error'] ?? 'Failed to search music');
+    }
+    final list = data['results'] as List<dynamic>? ?? const [];
+    return list.cast<Map<String, dynamic>>();
+  }
+
   static Future<Map<String, dynamic>> createMoment({
     String content = '',
     List<int>? imageBytes,
     String mimeType = 'image/jpeg',
+    String mediaType = 'image',
+    String? musicTitle,
+    String? musicArtist,
+    String? musicUrl,
   }) async {
     final response = await http
         .post(
@@ -1006,13 +1051,19 @@ class ApiClient {
           headers: _headers,
           body: jsonEncode({
             'content': content,
+            'mediaType': mediaType,
             if (imageBytes != null && imageBytes.isNotEmpty)
               'imageBase64': base64Encode(imageBytes),
             if (imageBytes != null && imageBytes.isNotEmpty)
               'mimeType': mimeType,
+            if (musicTitle != null && musicTitle.isNotEmpty)
+              'musicTitle': musicTitle,
+            if (musicArtist != null && musicArtist.isNotEmpty)
+              'musicArtist': musicArtist,
+            if (musicUrl != null && musicUrl.isNotEmpty) 'musicUrl': musicUrl,
           }),
         )
-        .timeout(const Duration(seconds: 15));
+        .timeout(const Duration(seconds: 25));
     final data = jsonDecode(response.body) as Map<String, dynamic>;
     if (response.statusCode != 201) {
       throw Exception(data['error'] ?? 'Failed to post moment');

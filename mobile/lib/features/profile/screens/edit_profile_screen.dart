@@ -1,11 +1,13 @@
-import 'package:flutter/cupertino.dart';
+import 'dart:typed_data';
+
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/services/api_client.dart';
 import '../../../core/widgets/pz_avatar.dart';
 
-/// Edit Profile screen opened from ProfileViewScreen's top-right Settings icon.
+/// Dark-themed Edit Profile screen opened by tapping the profile photo or
+/// its attached camera badge on UserProfileScreen.
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({
     super.key,
@@ -21,915 +23,577 @@ class EditProfileScreen extends StatefulWidget {
 }
 
 class _EditProfileScreenState extends State<EditProfileScreen> {
+  static const _bgDark = Color(0xFF0E0C1A);
+  static const _inputBg = Color(0xFF1B1829);
+  static const _borderSubtle = Color(0xFF28233A);
+  static const _textMuted = Color(0xFF9E99B0);
+
+  static const List<String> _countries = [
+    '🇮🇳 India',
+    '🇺🇸 United States',
+    '🇬🇧 United Kingdom',
+    '🇦🇪 UAE',
+    '🇨🇦 Canada',
+    '🇦🇺 Australia',
+    '🇸🇬 Singapore',
+    '🇩🇪 Germany',
+  ];
+
   final ImagePicker _picker = ImagePicker();
-  late String _nickname =
-      ApiClient.currentUser?.displayName ?? widget.initialName;
-  late String _signature = ApiClient.currentUser?.signature ??
-      (widget.initialBio == 'This user has not set a signature yet.'
-          ? ''
-          : widget.initialBio);
-  late String _gender = ApiClient.currentUser?.gender ?? '';
-  late String _birthday = ApiClient.currentUser?.birthday ?? '';
-  late String? _avatarUrl = ApiClient.currentUser?.avatarUrl;
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _bioCtrl;
+  late final TextEditingController _ageCtrl;
+
+  late String _gender;
+  late String _country;
+  late String? _avatarUrl;
+  Uint8List? _pickedAvatarBytes;
+  String _pickedAvatarMime = 'image/jpeg';
   bool _saving = false;
 
-  static const _inkPrimary = Color(0xFF0F172A);
-  static const _inkSecondary = Color(0xFF64748B);
-  static const _cardBorder = Color(0xFFE2E8F0);
-  static const _accentIndigo = Color(0xFF4F46E5);
+  @override
+  void initState() {
+    super.initState();
+    final me = ApiClient.currentUser;
+    _nameCtrl = TextEditingController(text: me?.displayName ?? widget.initialName);
 
-  void _popWithResult() {
-    Navigator.of(context).pop((_nickname, _signature));
+    final rawBio = me?.signature ?? widget.initialBio;
+    _bioCtrl = TextEditingController(
+      text: rawBio == 'This user has not set a signature yet.' ? '' : rawBio,
+    );
+
+    _ageCtrl = TextEditingController(text: _extractAge(me?.birthday ?? ''));
+    _gender = _normalizeGender(me?.gender ?? '');
+    final rawRegion = (me?.region ?? '').trim();
+    _country = _countries.contains(rawRegion) ? rawRegion : _countries.first;
+    _avatarUrl = me?.avatarUrl;
   }
 
-  Future<void> _saveField({
-    String? displayName,
-    String? signature,
-    String? gender,
-    String? birthday,
-  }) async {
-    final nextName = displayName ?? _nickname;
-    final nextSig = signature ?? _signature;
-    final nextGender = gender ?? _gender;
-    final nextBirthday = birthday ?? _birthday;
-
-    if (ApiClient.currentUser == null) {
-      setState(() {
-        _nickname = nextName;
-        _signature = nextSig;
-        _gender = nextGender;
-        _birthday = nextBirthday;
-      });
-      return;
-    }
-
-    setState(() => _saving = true);
-    try {
-      await ApiClient.updateProfile(
-        displayName: nextName,
-        signature: nextSig,
-        gender: gender,
-        birthday: birthday,
-      );
-      if (!mounted) return;
-      setState(() {
-        _nickname = ApiClient.currentUser?.displayName ?? nextName;
-        _signature = ApiClient.currentUser?.signature ?? nextSig;
-        _gender = ApiClient.currentUser?.gender ?? nextGender;
-        _birthday = ApiClient.currentUser?.birthday ?? nextBirthday;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
-      );
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _bioCtrl.dispose();
+    _ageCtrl.dispose();
+    super.dispose();
   }
 
-  Future<void> _pickAndUploadAvatar(ImageSource source) async {
+  String _extractAge(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return '';
+    final asInt = int.tryParse(cleaned);
+    if (asInt != null && asInt > 0) return '$asInt';
+    final dt = DateTime.tryParse(cleaned);
+    if (dt == null) return '';
+    final now = DateTime.now();
+    int age = now.year - dt.year;
+    if (now.month < dt.month || (now.month == dt.month && now.day < dt.day)) {
+      age--;
+    }
+    return age > 0 ? '$age' : '';
+  }
+
+  String _normalizeGender(String raw) {
+    final lower = raw.trim().toLowerCase();
+    if (lower == 'male' || lower == 'm') return 'Male';
+    if (lower == 'female' || lower == 'f') return 'Female';
+    if (lower == 'other') return 'Other';
+    return 'Male';
+  }
+
+  Future<void> _pickAvatar() async {
     try {
-      final file = await _picker.pickImage(
-        source: source,
-        maxWidth: 720,
-        maxHeight: 720,
+      final picked = await _picker.pickImage(
+        source: ImageSource.gallery,
         imageQuality: 85,
+        maxWidth: 900,
       );
-      if (file == null) return;
-      final bytes = await file.readAsBytes();
-      final lower = file.name.toLowerCase();
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      final lower = picked.name.toLowerCase();
       final mime = lower.endsWith('.png')
           ? 'image/png'
           : lower.endsWith('.webp')
               ? 'image/webp'
               : 'image/jpeg';
-
-      setState(() => _saving = true);
-      final newUrl = await ApiClient.uploadAvatar(
-        bytes: bytes,
-        mimeType: mime,
-      );
       if (!mounted) return;
-      setState(() => _avatarUrl = newUrl);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Avatar updated!')),
-      );
+      setState(() {
+        _pickedAvatarBytes = bytes;
+        _pickedAvatarMime = mime;
+      });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not update avatar: $e')),
+        SnackBar(content: Text('Could not pick image: $e')),
       );
-    } finally {
-      if (mounted) setState(() => _saving = false);
     }
   }
 
-  void _showAvatarSheet() {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetCtx) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: _cardBorder,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                InkWell(
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _pickAndUploadAvatar(ImageSource.camera);
-                  },
-                  child: const SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: Center(
-                      child: Text(
-                        'Camera',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: _inkPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const Divider(height: 1, color: _cardBorder),
-                InkWell(
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _pickAndUploadAvatar(ImageSource.gallery);
-                  },
-                  child: const SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: Center(
-                      child: Text(
-                        'Album',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: _inkPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                GestureDetector(
-                  onTap: () => Navigator.pop(sheetCtx),
-                  child: Container(
-                    width: double.infinity,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: const Center(
-                      child: Text(
-                        'Cancel',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: _inkSecondary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+  Future<void> _saveAll() async {
+    final name = _nameCtrl.text.trim();
+    final bio = _bioCtrl.text.trim();
+    final ageText = _ageCtrl.text.trim();
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Name cannot be empty')),
+      );
+      return;
+    }
+    if (ageText.isNotEmpty) {
+      final ageNum = int.tryParse(ageText);
+      if (ageNum == null || ageNum < 13 || ageNum > 110) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Enter a valid age (13-110)')),
         );
-      },
-    );
-  }
-
-  Future<void> _openNicknamePage() async {
-    final result = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => _EditTextSubPage(
-          title: 'Nickname',
-          initialValue: _nickname,
-          hint: 'Enter nickname',
-          maxLines: 1,
-          allowEmpty: false,
-        ),
-      ),
-    );
-    if (result != null && result.trim().isNotEmpty) {
-      await _saveField(displayName: result.trim());
+        return;
+      }
     }
-  }
 
-  Future<void> _openSignaturePage() async {
-    final result = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => _EditTextSubPage(
-          title: 'Signature',
-          initialValue: _signature,
-          hint: 'Say something!',
-          maxLines: 5,
-          allowEmpty: true,
-        ),
-      ),
-    );
-    if (result != null) {
-      await _saveField(signature: result.trim());
-    }
-  }
+    if (_saving) return;
+    setState(() => _saving = true);
 
-  void _showGenderSheet() {
-    String selected = _gender == 'Female' ? 'Female' : 'Male';
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetCtx) {
-        return StatefulBuilder(
-          builder: (context, setSheetState) {
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: _cardBorder,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text(
-                      'Gender',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                        color: _inkPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    for (final option in const ['Male', 'Female']) ...[
-                      GestureDetector(
-                        onTap: () => setSheetState(() => selected = option),
-                        child: Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 14,
-                          ),
-                          margin: const EdgeInsets.only(bottom: 10),
-                          decoration: BoxDecoration(
-                            color: selected == option
-                                ? const Color(0xFFEEF2FF)
-                                : const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: selected == option
-                                  ? _accentIndigo
-                                  : _cardBorder,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Text(
-                                option,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                  color: selected == option
-                                      ? _accentIndigo
-                                      : _inkPrimary,
-                                ),
-                              ),
-                              const Spacer(),
-                              Icon(
-                                selected == option
-                                    ? Icons.check_circle_rounded
-                                    : Icons.radio_button_unchecked_rounded,
-                                color: selected == option
-                                    ? _accentIndigo
-                                    : _inkSecondary,
-                                size: 20,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    GestureDetector(
-                      onTap: () {
-                        Navigator.pop(sheetCtx);
-                        _saveField(gender: selected);
-                      },
-                      child: Container(
-                        width: double.infinity,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: _accentIndigo,
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        child: const Center(
-                          child: Text(
-                            'Confirm',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
+    try {
+      if (_pickedAvatarBytes != null) {
+        _avatarUrl = await ApiClient.uploadAvatar(
+          bytes: _pickedAvatarBytes!,
+          mimeType: _pickedAvatarMime,
         );
-      },
-    );
-  }
+      }
 
-  void _showBirthdaySheet() {
-    const months = [
-      'January',
-      'February',
-      'March',
-      'April',
-      'May',
-      'June',
-      'July',
-      'August',
-      'September',
-      'October',
-      'November',
-      'December',
-    ];
-    final maxYear = DateTime.now().year;
-    final years = List<int>.generate(maxYear - 1950 + 1, (i) => 1950 + i);
+      await ApiClient.updateProfile(
+        displayName: name,
+        signature: bio,
+        gender: _gender,
+        birthday: ageText,
+        region: _country,
+      );
 
-    int day = 13;
-    int month = 11;
-    int year = 2003;
-    final parts = _birthday.split('/');
-    if (parts.length == 3) {
-      year = int.tryParse(parts[0]) ?? year;
-      month = int.tryParse(parts[1]) ?? month;
-      day = int.tryParse(parts[2]) ?? day;
+      if (!mounted) return;
+      Navigator.of(context).pop((name, bio));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+      );
     }
-    year = year.clamp(1950, maxYear);
-    month = month.clamp(1, 12);
-    day = day.clamp(1, 31);
-
-    final dayCtrl = FixedExtentScrollController(initialItem: day - 1);
-    final monthCtrl = FixedExtentScrollController(initialItem: month - 1);
-    final yearCtrl = FixedExtentScrollController(
-      initialItem: years.indexOf(year).clamp(0, years.length - 1),
-    );
-
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (sheetCtx) {
-        return SafeArea(
-          child: SizedBox(
-            height: 280,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      GestureDetector(
-                        onTap: () => Navigator.pop(sheetCtx),
-                        child: const Text(
-                          'Cancel',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF0EA5E9),
-                          ),
-                        ),
-                      ),
-                      const Text(
-                        'Date',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: _inkPrimary,
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () {
-                          final formatted =
-                              '$year/${month.toString().padLeft(2, '0')}/${day.toString().padLeft(2, '0')}';
-                          Navigator.pop(sheetCtx);
-                          _saveField(birthday: formatted);
-                        },
-                        child: const Text(
-                          'Confirm',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF0EA5E9),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1, color: _cardBorder),
-                Expanded(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: CupertinoPicker(
-                          scrollController: dayCtrl,
-                          itemExtent: 38,
-                          onSelectedItemChanged: (i) => day = i + 1,
-                          children: List.generate(
-                            31,
-                            (i) => Center(
-                              child: Text(
-                                '${i + 1}',
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  color: _inkPrimary,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: CupertinoPicker(
-                          scrollController: monthCtrl,
-                          itemExtent: 38,
-                          onSelectedItemChanged: (i) => month = i + 1,
-                          children: months
-                              .map(
-                                (m) => Center(
-                                  child: Text(
-                                    m,
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      color: _inkPrimary,
-                                    ),
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      ),
-                      Expanded(
-                        child: CupertinoPicker(
-                          scrollController: yearCtrl,
-                          itemExtent: 38,
-                          onSelectedItemChanged: (i) => year = years[i],
-                          children: years
-                              .map(
-                                (y) => Center(
-                                  child: Text(
-                                    '$y',
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      color: _inkPrimary,
-                                    ),
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final publicId = ApiClient.currentUser?.publicId ?? '';
-    final initials = _nickname.length >= 2
-        ? _nickname.substring(0, 2).toUpperCase()
+    final displayName = _nameCtrl.text.trim().isNotEmpty
+        ? _nameCtrl.text.trim()
+        : widget.initialName;
+    final initials = displayName.length >= 2
+        ? displayName.substring(0, 2).toUpperCase()
         : 'PZ';
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _popWithResult();
-      },
-      child: Scaffold(
-        backgroundColor: Colors.white,
-        body: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color(0xFFEEF2FF),
-                Color(0xFFF8FAFC),
-                Color(0xFFFFFFFF),
-              ],
-              stops: [0.0, 0.38, 1.0],
-            ),
-          ),
-          child: SafeArea(
+    return Scaffold(
+      backgroundColor: _bgDark,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
             child: Column(
               children: [
-                // Top Bar
+                // Top Header Bar: < | Edit Profile | Save
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 8, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
                   child: Row(
                     children: [
-                      IconButton(
-                        onPressed: _popWithResult,
-                        icon: const Icon(
-                          Icons.chevron_left_rounded,
-                          size: 30,
-                          color: _inkPrimary,
-                        ),
-                      ),
-                      const Text(
-                        'Edit Profile',
-                        style: TextStyle(
-                          fontSize: 19,
-                          fontWeight: FontWeight.w800,
-                          color: _inkPrimary,
-                        ),
-                      ),
-                      const Spacer(),
-                      if (_saving)
-                        const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: _accentIndigo,
+                      GestureDetector(
+                        onTap: () => Navigator.of(context).pop(),
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: const Color(0xFF1A172B),
+                            border: Border.all(color: const Color(0xFF2A263F)),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            Icons.chevron_left_rounded,
+                            color: Colors.white,
+                            size: 22,
                           ),
                         ),
+                      ),
+                      const Expanded(
+                        child: Text(
+                          'Edit Profile',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: _saving ? null : _saveAll,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF9370F8),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: _saving
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text(
+                                  'Save',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
 
+                // Scrollable Body
                 Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                    children: [
-                      _ProfileGroupCard(
-                        children: [
-                          _EditRowTile(
-                            label: 'Avatar',
-                            trailing: PZAvatar(
-                              initials: initials,
-                              avatarUrl: _avatarUrl,
-                              size: 36,
-                              isOnline: false,
-                            ),
-                            showArrow: true,
-                            onTap: _showAvatarSheet,
-                          ),
-                          _EditRowTile(
-                            label: 'Nickname',
-                            value: _nickname,
-                            showArrow: true,
-                            onTap: _openNicknamePage,
-                          ),
-                          _EditRowTile(
-                            label: 'User ID',
-                            value: publicId,
-                            showArrow: false,
-                            onTap: null,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      _ProfileGroupCard(
-                        children: [
-                          _EditRowTile(
-                            label: 'Gender',
-                            value: _gender.isEmpty ? 'Not set' : _gender,
-                            showArrow: true,
-                            onTap: _showGenderSheet,
-                          ),
-                          _EditRowTile(
-                            label: 'Birthday',
-                            value: _birthday.isEmpty ? 'Not set' : _birthday,
-                            showArrow: true,
-                            onTap: _showBirthdaySheet,
-                          ),
-                          _EditRowTile(
-                            label: 'Region',
-                            value: '🇮🇳 India',
-                            showArrow: true,
-                            onTap: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Region coming soon!'),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Centered Avatar + Purple Camera Badge
+                        Center(
+                          child: GestureDetector(
+                            onTap: _pickAvatar,
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                if (_pickedAvatarBytes != null)
+                                  ClipOval(
+                                    child: Image.memory(
+                                      _pickedAvatarBytes!,
+                                      width: 92,
+                                      height: 92,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  )
+                                else
+                                  PZAvatar(
+                                    avatarUrl: _avatarUrl,
+                                    initials: initials,
+                                    size: 92,
+                                  ),
+                                Positioned(
+                                  right: -2,
+                                  bottom: 0,
+                                  child: Container(
+                                    width: 30,
+                                    height: 30,
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF9370F8),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: _bgDark,
+                                        width: 2.2,
+                                      ),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: const Icon(
+                                      Icons.camera_alt_outlined,
+                                      color: Colors.white,
+                                      size: 15,
+                                    ),
+                                  ),
                                 ),
-                              );
-                            },
+                              ],
+                            ),
                           ),
-                          _EditRowTile(
-                            label: 'Signature',
-                            value: _signature,
-                            showArrow: true,
-                            onTap: _openSignaturePage,
+                        ),
+                        const SizedBox(height: 22),
+
+                        // Name
+                        const Text(
+                          'Name',
+                          style: TextStyle(
+                            color: Color(0xFFC7C2D6),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
                           ),
-                        ],
-                      ),
-                    ],
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          decoration: BoxDecoration(
+                            color: _inputBg,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: _borderSubtle),
+                          ),
+                          child: TextField(
+                            controller: _nameCtrl,
+                            onChanged: (_) => setState(() {}),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                            ),
+                            decoration: const InputDecoration(
+                              hintText: 'Your name',
+                              hintStyle: TextStyle(color: _textMuted),
+                              border: InputBorder.none,
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 13,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+
+                        // Bio
+                        const Text(
+                          'Bio',
+                          style: TextStyle(
+                            color: Color(0xFFC7C2D6),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          decoration: BoxDecoration(
+                            color: _inputBg,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: _borderSubtle),
+                          ),
+                          child: TextField(
+                            controller: _bioCtrl,
+                            maxLength: 100,
+                            minLines: 3,
+                            maxLines: 4,
+                            onChanged: (_) => setState(() {}),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 14.5,
+                            ),
+                            decoration: const InputDecoration(
+                              hintText: 'Say something about you',
+                              hintStyle: TextStyle(
+                                color: Color(0xFF7D7890),
+                                fontSize: 14.5,
+                              ),
+                              counterText: '',
+                              border: InputBorder.none,
+                              contentPadding: EdgeInsets.all(14),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Text(
+                            '${_bioCtrl.text.length}/100',
+                            style: const TextStyle(
+                              color: _textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // Gender
+                        const Row(
+                          children: [
+                            Text(
+                              'Gender',
+                              style: TextStyle(
+                                color: Color(0xFFC7C2D6),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            SizedBox(width: 8),
+                            Text(
+                              'locked for 48 hours after a change',
+                              style: TextStyle(
+                                color: Color(0xFF7D7890),
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: ['Male', 'Female', 'Other'].map((g) {
+                            final selected = _gender == g;
+                            return Expanded(
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  right: g == 'Other' ? 0 : 10,
+                                ),
+                                child: GestureDetector(
+                                  onTap: () => setState(() => _gender = g),
+                                  child: Container(
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color: selected
+                                          ? const Color(0xFF282044)
+                                          : _inputBg,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: selected
+                                            ? const Color(0xFF8B63F6)
+                                            : _borderSubtle,
+                                      ),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      g,
+                                      style: TextStyle(
+                                        color: selected
+                                            ? Colors.white
+                                            : const Color(0xFFC7C2D6),
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                        const SizedBox(height: 20),
+
+                        // Age + Country Row
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 2,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Age',
+                                    style: TextStyle(
+                                      color: Color(0xFFC7C2D6),
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  const Text(
+                                    'only you · locked 48 hours after a change',
+                                    style: TextStyle(
+                                      color: Color(0xFF7D7890),
+                                      fontSize: 11,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Container(
+                                    height: 48,
+                                    decoration: BoxDecoration(
+                                      color: _inputBg,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: _borderSubtle),
+                                    ),
+                                    child: TextField(
+                                      controller: _ageCtrl,
+                                      keyboardType: TextInputType.number,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 15,
+                                      ),
+                                      decoration: const InputDecoration(
+                                        hintText: '22',
+                                        hintStyle: TextStyle(
+                                          color: Color(0xFF7D7890),
+                                        ),
+                                        border: InputBorder.none,
+                                        contentPadding: EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              flex: 3,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Country',
+                                    style: TextStyle(
+                                      color: Color(0xFFC7C2D6),
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 36),
+                                  Container(
+                                    height: 48,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: _inputBg,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: _borderSubtle),
+                                    ),
+                                    child: DropdownButtonHideUnderline(
+                                      child: DropdownButton<String>(
+                                        value: _country,
+                                        isExpanded: true,
+                                        dropdownColor: const Color(0xFF1F1C2E),
+                                        icon: const Icon(
+                                          Icons.keyboard_arrow_down_rounded,
+                                          color: _textMuted,
+                                        ),
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        items: _countries
+                                            .map(
+                                              (c) => DropdownMenuItem<String>(
+                                                value: c,
+                                                child: Text(c),
+                                              ),
+                                            )
+                                            .toList(),
+                                        onChanged: (val) {
+                                          if (val != null) {
+                                            setState(() => _country = val);
+                                          }
+                                        },
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ProfileGroupCard extends StatelessWidget {
-  const _ProfileGroupCard({required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
-      ),
-      child: Column(
-        children: [
-          for (var i = 0; i < children.length; i++) ...[
-            children[i],
-            if (i != children.length - 1)
-              const Divider(
-                height: 1,
-                indent: 16,
-                endIndent: 16,
-                color: Color(0xFFE2E8F0),
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _EditRowTile extends StatelessWidget {
-  const _EditRowTile({
-    required this.label,
-    this.value,
-    this.trailing,
-    this.showArrow = true,
-    this.onTap,
-  });
-
-  final String label;
-  final String? value;
-  final Widget? trailing;
-  final bool showArrow;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-        child: Row(
-          children: [
-            Text(
-              label,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: Color(0xFF0F172A),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: trailing ??
-                    Text(
-                      value ?? '',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: Color(0xFF64748B),
-                      ),
-                    ),
-              ),
-            ),
-            if (showArrow) ...[
-              const SizedBox(width: 6),
-              const Icon(
-                Icons.chevron_right_rounded,
-                size: 20,
-                color: Color(0xFF94A3B8),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _EditTextSubPage extends StatefulWidget {
-  const _EditTextSubPage({
-    required this.title,
-    required this.initialValue,
-    required this.hint,
-    required this.maxLines,
-    required this.allowEmpty,
-  });
-
-  final String title;
-  final String initialValue;
-  final String hint;
-  final int maxLines;
-  final bool allowEmpty;
-
-  @override
-  State<_EditTextSubPage> createState() => _EditTextSubPageState();
-}
-
-class _EditTextSubPageState extends State<_EditTextSubPage> {
-  late final TextEditingController _ctrl =
-      TextEditingController(text: widget.initialValue);
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.white,
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Color(0xFFEEF2FF),
-              Color(0xFFF8FAFC),
-              Color(0xFFFFFFFF),
-            ],
-            stops: [0.0, 0.38, 1.0],
-          ),
-        ),
-        child: SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 16, 8),
-                child: Row(
-                  children: [
-                    IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(
-                        Icons.chevron_left_rounded,
-                        size: 30,
-                        color: Color(0xFF0F172A),
-                      ),
-                    ),
-                    Text(
-                      widget.title,
-                      style: const TextStyle(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                        color: Color(0xFF0F172A),
-                      ),
-                    ),
-                    const Spacer(),
-                    GestureDetector(
-                      onTap: () {
-                        final text = _ctrl.text.trim();
-                        if (!widget.allowEmpty && text.isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Nickname cannot be empty'),
-                            ),
-                          );
-                          return;
-                        }
-                        Navigator.of(context).pop(text);
-                      },
-                      child: const Text(
-                        'Confirm',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF4F46E5),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                margin: const EdgeInsets.only(top: 6),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  border: Border(
-                    top: BorderSide(color: Color(0xFFE2E8F0)),
-                    bottom: BorderSide(color: Color(0xFFE2E8F0)),
-                  ),
-                ),
-                child: Row(
-                  crossAxisAlignment: widget.maxLines > 1
-                      ? CrossAxisAlignment.end
-                      : CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _ctrl,
-                        autofocus: true,
-                        maxLines: widget.maxLines,
-                        minLines: widget.maxLines > 1 ? 3 : 1,
-                        onChanged: (_) => setState(() {}),
-                        style: const TextStyle(
-                          fontSize: 15,
-                          color: Color(0xFF0F172A),
-                        ),
-                        decoration: InputDecoration(
-                          hintText: widget.hint,
-                          hintStyle: const TextStyle(
-                            color: Color(0xFF94A3B8),
-                          ),
-                          border: InputBorder.none,
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    if (_ctrl.text.isNotEmpty)
-                      GestureDetector(
-                        onTap: () => setState(() => _ctrl.clear()),
-                        child: Container(
-                          width: 22,
-                          height: 22,
-                          decoration: const BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Color(0xFFCBD5E1),
-                          ),
-                          child: const Icon(
-                            Icons.close_rounded,
-                            size: 14,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
           ),
         ),
       ),

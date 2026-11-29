@@ -187,7 +187,7 @@ router.post('/request', requireAuth, async (req, res) => {
 router.get('/requests', requireAuth, async (req, res) => {
   try {
     const incomingRes = await pool.query(
-      `SELECT f.id, u.id AS user_id, u.public_id, u.display_name, u.level
+      `SELECT f.id, u.id AS user_id, u.public_id, u.display_name, u.avatar_url, u.level
        FROM friendships f
        JOIN users u ON u.id = f.requester_id
        WHERE f.addressee_id = $1 AND f.status = 'pending'
@@ -196,7 +196,7 @@ router.get('/requests', requireAuth, async (req, res) => {
     );
 
     const sentRes = await pool.query(
-      `SELECT f.id, u.id AS user_id, u.public_id, u.display_name, u.level
+      `SELECT f.id, u.id AS user_id, u.public_id, u.display_name, u.avatar_url, u.level
        FROM friendships f
        JOIN users u ON u.id = f.addressee_id
        WHERE f.requester_id = $1 AND f.status = 'pending'
@@ -211,6 +211,24 @@ router.get('/requests', requireAuth, async (req, res) => {
   } catch (error) {
     console.error('List requests error:', error);
     return res.status(500).json({ error: 'Failed to load friend requests' });
+  }
+});
+
+// DELETE /api/friends/request/:requestId — cancel a sent pending request
+router.delete('/request/:requestId', requireAuth, async (req, res) => {
+  try {
+    const requestId = String(req.params.requestId || '').trim();
+    if (!requestId) {
+      return res.status(400).json({ error: 'Invalid requestId' });
+    }
+    await pool.query(
+      `DELETE FROM friendships WHERE id = $1 AND requester_id = $2 AND status = 'pending'`,
+      [requestId, req.user.id]
+    );
+    return res.status(200).json({ ok: true });
+  } catch (error) {
+    console.error('Cancel request error:', error);
+    return res.status(500).json({ error: 'Failed to cancel friend request' });
   }
 });
 
@@ -349,6 +367,7 @@ router.get('/', requireAuth, async (req, res) => {
         friendshipStatus,
         requestId: row.request_id,
         lastMessage: row.last_message || 'Say hi to your new friend!',
+        lastMsgAt: row.last_msg_at,
         unreadCount: row.unread_count || 0,
       };
     });

@@ -37,6 +37,7 @@ function formatUserRow(row, titles = []) {
     signature: row.signature || '',
     gender: row.gender || '',
     birthday: row.birthday || '',
+    region: row.region || '🇮🇳 India',
     xp: row.xp,
     level: row.level,
     coins: row.coins ?? 2500,
